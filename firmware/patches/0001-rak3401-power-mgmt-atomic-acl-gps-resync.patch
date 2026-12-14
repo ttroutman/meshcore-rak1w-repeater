@@ -76,6 +76,18 @@ index 8a55962..dbcfa7d 100644
    memset(clients, 0, sizeof(clients));
    num_clients = 0;
    return true;
+diff --git a/src/helpers/sensors/RakLocationProvider.h b/src/helpers/sensors/RakLocationProvider.h
+index 87fec0f..1d23192 100644
+--- a/src/helpers/sensors/RakLocationProvider.h
++++ b/src/helpers/sensors/RakLocationProvider.h
+@@ -168,6 +168,7 @@ public:
+                         _driver.begin();
+                         _acquiringPeriodically = true;
+                         _acquisitionStarted = millis();
++                        _time_sync_needed = true;   // re-sync the clock on every periodic fix, not only the first after boot
+                     }
+                 }
+ 
 diff --git a/variants/rak3401/platformio.ini b/variants/rak3401/platformio.ini
 index cb14a89..bbe7964 100644
 --- a/variants/rak3401/platformio.ini

@@ -39,6 +39,7 @@ Stock v1.19.0 plus one patch (`firmware/patches/`):
 
 - enables `NRF52_POWER_MANAGEMENT` for the RAK3401 (boot refused below 3.3 V, wake on battery recovery or USB); see the next section
 - saves the admin list to a temp file and renames it into place, instead of delete-then-write
+- re-syncs the clock from GPS at every periodic GPS wake-up, not only at the first fix after boot
 
 ```sh
 firmware/build.sh                      # clone the tag, apply patches, build -> firmware/out/
@@ -127,6 +128,27 @@ and the board came back by itself once the battery recovered.
   `variant.h` and rebuilding.
 - **Not yet proven on this unit.** Verified here: the flag is active and the board boots and
   reports correctly on USB. A full drain-and-recover cycle on battery has not been observed yet.
+
+## GPS position and time
+
+With the RAK12500 in Slot A, `gps on` and `gps advert share`:
+
+| | Stock v1.19.0 | With this repo's patch |
+|---|---|---|
+| Position in adverts | Taken from GPS after each fix. Before the first fix after boot the advert carries no position (0,0). | same |
+| How often | At boot, then every `gps period` (set here to `6h`). The receiver stops between acquisitions. | same |
+| Clock | Set from GPS once, at the first fix after boot. | Set at the first fix after boot and again at every periodic fix. |
+
+```sh
+tools/rak.py cli gps               # state, fix status, mode
+tools/rak.py cli gps fix           # last fix and its age
+tools/rak.py cli gps period 6h     # acquisition interval (0 = continuous)
+tools/rak.py cli gps once -s       # fix now and sync the clock
+```
+
+The stored `lat`/`lon` settings are only used with `gps advert prefs`; `gps setloc` copies the
+current GPS position into them. Indoors the receiver usually gets no fix, so neither position
+nor time is set until the board can see the sky.
 
 ## After any power loss - 30-second check
 
