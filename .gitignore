@@ -1,0 +1,10 @@
+# Backups contain the node PRIVATE KEY - never commit
+backups/
+logs/
+firmware/*.zip
+firmware/*.uf2
+firmware/*.hex
+__pycache__/
+.DS_Store
+firmware/MeshCore/
+firmware/out/

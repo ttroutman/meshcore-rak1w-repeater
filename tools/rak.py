@@ -1,0 +1,369 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["pyserial>=3.5"]
+# ///
+"""Serial helper for the RAK3401 1W MeshCore repeater.
+
+    tools/rak.py ports                 list candidate serial ports
+    tools/rak.py cli <command...>      send one CLI command, print the reply
+    tools/rak.py snapshot              save all settings (+ private key) to backups/
+    tools/rak.py diagnose              read-only health check, diffed against a baseline backup
+    tools/rak.py clock-set             set the repeater clock from this Mac (only moves forward)
+    tools/rak.py monitor               log serial output to logs/ with host timestamps
+
+Nothing here reboots the board or makes it transmit, except commands you pass
+to `cli` yourself (reboot, advert, ...). The board sends a 1 W advert on every
+boot: have the antenna attached before anything that reboots it.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import glob
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+import serial
+
+ROOT = Path(__file__).resolve().parent.parent
+BACKUPS = ROOT / "backups"
+LOGS = ROOT / "logs"
+BAUD = 115200
+DEFAULT_CLOCK_EPOCH = 1715770351  # firmware's cold-boot clock: 15 May 2024 10:52 UTC
+DEFAULT_PASSWORD_HINT = "password"  # stock ADMIN_PASSWORD; the CLI cannot read the current one
+
+# Order matches the original 2026-11-27 backup so files diff cleanly.
+SNAPSHOT_CMDS = [
+    "ver", "board", "get bootloader.ver", "get role", "get name", "get public.key",
+    "get prv.key", "get radio", "get tx", "get lat", "get lon", "get owner.info",
+    "get repeat", "get dutycycle", "get af", "get txdelay", "get direct.txdelay",
+    "get rxdelay", "get flood.max", "get flood.max.advert", "get flood.max.unscoped",
+    "get advert.interval", "get flood.advert.interval", "get int.thresh", "get cad",
+    "get agc.reset.interval", "get multi.acks", "get allow.read.only",
+    "get path.hash.mode", "get loop.detect", "get radio.rxgain", "get guest.password",
+    "powersaving", "gps", "gps advert", "sensor list", "region", "get acl",
+]
+# Settings whose change after a power loss would explain "admin stopped working".
+CRITICAL = ["get public.key", "get radio", "get acl", "get name", "get repeat", "region"]
+# Expected to differ between runs; not reported as drift.
+VOLATILE = {"gps", "sensor list"}
+
+
+def find_port(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
+    if not ports:
+        sys.exit(
+            "No /dev/cu.usbmodem* port found - the board is not enumerating on USB.\n"
+            "  1. Unplug the battery from the base board (a discharged battery blocks USB).\n"
+            "  2. Use a known data-capable USB cable, directly into the Mac.\n"
+            "  3. Re-run:  tools/rak.py ports"
+        )
+    if len(ports) > 1:
+        print(f"Multiple ports {ports}; using {ports[0]} (override with --port)", file=sys.stderr)
+    return ports[0]
+
+
+class Repeater:
+    def __init__(self, port: str):
+        self.ser = serial.Serial(port, BAUD, timeout=0.1)
+        time.sleep(0.3)
+        self.ser.write(b"\r")          # terminate any half-typed line
+        self._drain(0.5)
+
+    def close(self) -> None:
+        self.ser.close()
+
+    def _drain(self, quiet: float, limit: float = 4.0) -> str:
+        """Read until the line has been quiet for `quiet` seconds (or `limit` elapsed)."""
+        buf = b""
+        start = last = time.monotonic()
+        while True:
+            chunk = self.ser.read(256)
+            now = time.monotonic()
+            if chunk:
+                buf += chunk
+                last = now
+            elif now - last >= quiet or now - start >= limit:
+                return buf.decode("utf-8", "replace")
+
+    def cmd(self, command: str, quiet: float = 0.5) -> list[str]:
+        """Send a command; return reply lines with the echo and '-> ' prefix removed."""
+        self.ser.reset_input_buffer()
+        self.ser.write(command.encode() + b"\r")
+        try:
+            raw = self._drain(quiet)
+        except serial.SerialException:
+            if command in ("reboot", "clkreboot"):
+                return ["(rebooting - port dropped, back in ~10 s)"]
+            raise
+        lines = [ln.rstrip() for ln in raw.replace("\r", "\n").split("\n")]
+        out, seen_echo = [], False
+        for ln in lines:
+            s = ln.strip()
+            if not s:
+                continue
+            if not seen_echo and s == command:
+                seen_echo = True
+                continue
+            if s.startswith("-> "):
+                s = s[3:]
+            if s == ">":
+                s = ""
+            elif s.startswith("> "):
+                s = s[2:]
+            out.append(s)
+        return out
+
+
+def parse_backup(path: Path) -> dict[str, list[str]]:
+    """Backup format: unindented command line, then 4-space-indented reply lines."""
+    data: dict[str, list[str]] = {}
+    current = None
+    for ln in path.read_text().splitlines():
+        if not ln.strip() or ln.startswith("#"):
+            continue
+        if ln.startswith("    "):
+            if current is not None:
+                data[current].append(ln.strip())
+        else:
+            current = ln.strip()
+            data[current] = []
+    return data
+
+
+def latest_backup() -> Path | None:
+    files = sorted(BACKUPS.glob("meshcore-rak1w-backup-*.txt"))
+    return files[0] if files else None  # oldest = the known-good baseline
+
+
+def take_snapshot(rep: Repeater) -> dict[str, list[str]]:
+    return {c: rep.cmd(c) for c in SNAPSHOT_CMDS}
+
+
+def write_snapshot(snap: dict[str, list[str]], path: Path) -> None:
+    now = dt.datetime.now(dt.timezone.utc)
+    lines = [
+        f"# MeshCore repeater backup (RAK3401 1W) taken {now:%Y-%m-%d %H:%M:%S} UTC",
+        "# CONTAINS THE NODE PRIVATE KEY - keep this file private.",
+        "# Restore identity with:  set prv.key <value>   then reboot",
+        "",
+    ]
+    for c, reply in snap.items():
+        lines.append(c)
+        lines += [f"    {r}" for r in (reply or [""])]
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def parse_clock(reply: list[str]) -> dt.datetime | None:
+    m = re.search(r"(\d+):(\d+) - (\d+)/(\d+)/(\d+) UTC", " ".join(reply))
+    if not m:
+        return None
+    hh, mm, d, mo, y = map(int, m.groups())
+    return dt.datetime(y, mo, d, hh, mm, tzinfo=dt.timezone.utc)
+
+
+def cmd_ports(args) -> None:
+    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
+    print("\n".join(ports) if ports else "none (board not enumerating - see README troubleshooting)")
+
+
+def cmd_cli(args) -> None:
+    rep = Repeater(find_port(args.port))
+    try:
+        print("\n".join(rep.cmd(" ".join(args.command), quiet=args.wait)))
+    finally:
+        rep.close()
+
+
+def cmd_snapshot(args) -> None:
+    rep = Repeater(find_port(args.port))
+    try:
+        snap = take_snapshot(rep)
+    finally:
+        rep.close()
+    BACKUPS.mkdir(mode=0o700, exist_ok=True)
+    stamp = dt.datetime.now().strftime("%Y-%m-%d-%H%M")
+    path = BACKUPS / f"meshcore-rak1w-backup-{stamp}.txt"
+    write_snapshot(snap, path)
+    print(f"wrote {path} (mode 600, contains private key)")
+
+
+def cmd_diagnose(args) -> None:
+    base_path = Path(args.baseline) if args.baseline else latest_backup()
+    baseline = parse_backup(base_path) if base_path and base_path.exists() else {}
+    rep = Repeater(find_port(args.port))
+    try:
+        snap = take_snapshot(rep)
+        clock = rep.cmd("clock")
+        bootreason = rep.cmd("get pwrmgt.bootreason")
+        pwrmgt = rep.cmd("get pwrmgt.support")
+        core = rep.cmd("stats-core")
+        radio = rep.cmd("stats-radio")
+        packets = rep.cmd("stats-packets")
+        neighbors = rep.cmd("neighbors", quiet=0.8)
+    finally:
+        rep.close()
+
+    findings: list[tuple[str, str]] = []   # (severity, text)
+
+    def js(reply):
+        try:
+            return json.loads(" ".join(reply))
+        except ValueError:
+            return {}
+
+    print(f"baseline : {base_path or 'NONE FOUND'}")
+    print(f"firmware : {' '.join(snap['ver'])}   bootloader {' '.join(snap['get bootloader.ver'])}")
+    print(f"name     : {' '.join(snap['get name'])}")
+    print(f"pub key  : {' '.join(snap['get public.key'])}")
+    print(f"radio    : {' '.join(snap['get radio'])}  tx {' '.join(snap['get tx'])}")
+    print(f"clock    : {' '.join(clock)}")
+    print(f"boot     : {' '.join(bootreason)}   pwrmgt: {' '.join(pwrmgt)}")
+    print(f"core     : {' '.join(core)}")
+    print(f"radio st : {' '.join(radio)}")
+    print(f"packets  : {' '.join(packets)}")
+    print("acl      :")
+    for ln in snap["get acl"]:
+        print(f"    {ln}")
+    print(f"neighbors: {len([n for n in neighbors if n and not n.startswith('-none')])} line(s)")
+    for ln in neighbors:
+        print(f"    {ln}")
+    print()
+
+    # 1. clock
+    now = dt.datetime.now(dt.timezone.utc)
+    dev = parse_clock(clock)
+    if dev is None:
+        findings.append(("WARN", f"could not parse clock reply: {clock}"))
+    else:
+        skew = (dev - now).total_seconds()
+        if dev.year <= 2024:
+            findings.append(("BAD", f"clock is at the cold-boot default ({dev:%Y-%m-%d %H:%M} UTC, "
+                             f"{abs(skew)/86400:.0f} days behind). Adverts carry this stale timestamp, so "
+                             "companions that already know the node drop them as replays. "
+                             "Fix now with:  tools/rak.py clock-set"))
+        elif abs(skew) > 600:
+            findings.append(("WARN", f"clock is off by {skew/60:+.0f} min"))
+        else:
+            findings.append(("OK", f"clock within {abs(skew):.0f} s of this Mac"))
+
+    # 2. drift vs baseline
+    if not baseline:
+        findings.append(("WARN", "no baseline backup to compare against"))
+    else:
+        for c in SNAPSHOT_CMDS:
+            if c in VOLATILE or c not in baseline or c == "get prv.key":
+                continue
+            old, new = baseline[c], snap[c]
+            if c == "get acl":
+                old, new = sorted(old), sorted(new)
+            if [x for x in old if x] != [x for x in new if x]:
+                sev = "BAD" if c in CRITICAL else "INFO"
+                findings.append((sev, f"`{c}` changed: {' | '.join(old) or '(empty)'}  ->  {' | '.join(new) or '(empty)'}"))
+        if baseline.get("get public.key") != snap["get public.key"]:
+            findings.append(("BAD", "IDENTITY CHANGED: the node generated a new keypair (identity file lost). "
+                             "Phones still hold the old key, so logins go unanswered. Restore with "
+                             "`set prv.key <value from baseline>` then reboot."))
+        elif baseline.get("get prv.key") and baseline["get prv.key"] != snap["get prv.key"]:
+            findings.append(("BAD", "private key differs from baseline although public key matches (unexpected)"))
+        else:
+            findings.append(("OK", "identity (public + private key) matches baseline"))
+        admins = [ln for ln in snap["get acl"] if re.match(r"^[0-9A-F]{2} [0-9A-F]{64}$", ln)]
+        if not admins:
+            findings.append(("BAD", "ACL is empty: saved admins were lost. Blank-password logins from the app "
+                             f"will fail; the admin password is probably back to the stock '{DEFAULT_PASSWORD_HINT}'."))
+
+    # 3. radio / power
+    core_j, pk_j = js(core), js(packets)
+    if core_j.get("errors"):
+        findings.append(("BAD", f"core error flags = {core_j['errors']} (radio/driver fault)"))
+    mv = core_j.get("battery_mv")
+    if mv is not None:
+        sev = "BAD" if mv < 3400 else "WARN" if mv < 3600 else "OK"
+        findings.append((sev, f"battery reads {mv} mV" + (" (USB-only with no battery reads low/garbage)" if mv < 3000 else "")))
+    up = core_j.get("uptime_secs", 0)
+    if pk_j and up > 600 and pk_j.get("recv", 0) == 0:
+        findings.append(("BAD", f"0 packets received in {up} s of uptime: radio is deaf "
+                         "(wrong frequency, antenna, FEM/5 V boost, or GPS in wrong slot)"))
+    if "unsupported" in " ".join(pwrmgt):
+        findings.append(("INFO", "firmware built without NRF52_POWER_MANAGEMENT: no low-battery shutdown or "
+                         "boot-voltage lockout, so a draining battery ends in brown-out resets"))
+
+    order = {"BAD": 0, "WARN": 1, "INFO": 2, "OK": 3}
+    for sev, text in sorted(findings, key=lambda f: order[f[0]]):
+        print(f"[{sev:4}] {text}")
+
+    if args.save:
+        LOGS.mkdir(exist_ok=True)
+        out = LOGS / f"diagnose-{dt.datetime.now():%Y-%m-%d-%H%M%S}.json"
+        safe = {k: v for k, v in snap.items() if k != "get prv.key"}
+        out.write_text(json.dumps({
+            "taken_utc": now.isoformat(), "snapshot": safe, "clock": clock, "bootreason": bootreason,
+            "pwrmgt": pwrmgt, "core": core, "radio": radio, "packets": packets,
+            "neighbors": neighbors, "findings": findings}, indent=2))
+        print(f"\nsaved {out} (no private key)")
+
+
+def cmd_clock_set(args) -> None:
+    rep = Repeater(find_port(args.port))
+    try:
+        print("before:", " ".join(rep.cmd("clock")))
+        print(" ".join(rep.cmd(f"time {int(time.time())}")))
+        print("after: ", " ".join(rep.cmd("clock")))
+    finally:
+        rep.close()
+
+
+def cmd_monitor(args) -> None:
+    LOGS.mkdir(exist_ok=True)
+    out = LOGS / f"serial-{dt.datetime.now():%Y-%m-%d-%H%M%S}.log"
+    ser = serial.Serial(find_port(args.port), BAUD, timeout=0.5)
+    print(f"logging to {out} - Ctrl-C to stop")
+    buf = b""
+    with out.open("a") as f:
+        try:
+            while True:
+                buf += ser.read(256)
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    text = f"{dt.datetime.now():%H:%M:%S} {line.decode('utf-8', 'replace').rstrip()}"
+                    print(text)
+                    f.write(text + "\n")
+                    f.flush()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            ser.close()
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--port", help="serial port (default: first /dev/cu.usbmodem*)")
+    sub = p.add_subparsers(dest="sub", required=True)
+    sub.add_parser("ports").set_defaults(fn=cmd_ports)
+    c = sub.add_parser("cli")
+    c.add_argument("command", nargs="+")
+    c.add_argument("--wait", type=float, default=0.5, help="quiet time that ends a reply (s)")
+    c.set_defaults(fn=cmd_cli)
+    sub.add_parser("snapshot").set_defaults(fn=cmd_snapshot)
+    d = sub.add_parser("diagnose")
+    d.add_argument("--baseline", help="backup file to diff against (default: oldest in backups/)")
+    d.add_argument("--no-save", dest="save", action="store_false", help="do not write logs/diagnose-*.json")
+    d.set_defaults(fn=cmd_diagnose)
+    sub.add_parser("clock-set").set_defaults(fn=cmd_clock_set)
+    sub.add_parser("monitor").set_defaults(fn=cmd_monitor)
+    args = p.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()
