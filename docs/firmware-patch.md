@@ -25,8 +25,8 @@ At every start:
 1. On USB power, or with the battery at 3.30 V or above, the board starts normally.
 2. Below 3.30 V it turns off the radio amplifier and the plug-in modules, then puts the chip in its
    lowest-power state. Nothing is transmitted.
-3. The chip wakes when the battery rises past roughly 3.1 to 3.6 V, or when USB is plugged in. Waking
-   is a restart, so it goes back to step 1.
+3. The chip wakes when the battery climbs past roughly 3.1 to 3.6 V (from the source code, not measured here), or
+   when USB is plugged in. Waking is a restart, so it goes back to step 1.
 
 Readings under 1 V are ignored, so a board with no battery still starts.
 
@@ -37,7 +37,8 @@ Readings under 1 V are ignored, so a board with no battery still starts.
 | `PWRMGT_LPCOMP_AIN` | `3` | Battery sense pin (AIN3, P0.05) |
 | `PWRMGT_LPCOMP_REFSEL` | `4` | Wake level: 5/8 of the chip's supply voltage |
 
-Changing a value means rebuilding. MeshCore plans to make the cutoff a normal setting
+Changing a value means rebuilding, and [the order matters](batteries.md#changing-the-limits).
+MeshCore plans to make the cutoff a normal setting
 ([#2088](https://github.com/meshcore-dev/MeshCore/pull/2088)). If that ships, this change can probably be dropped.
 
 ```sh
@@ -57,8 +58,10 @@ On battery, the board reads the voltage every 30 seconds. After three readings i
 the radio and GPS to sleep, then switches off the same way the startup check does. It wakes the same way too.
 
 - Three in a row, because each 1 W transmission pulls the voltage down by about 0.2 V for a moment.
-- Below the 3.3 V startup level, so the board can't switch on and off in a loop.
-- Above 2.9 V, where this board loses power.
+- Below the 3.3 V startup level, so a healthy battery doesn't switch the board on and off in a loop. A weak one
+  that recovers by more than 0.1 V once the load is gone still could.
+- Above about 2.9 V, where a RAK3401 on a bench supply
+  [cut out](https://github.com/meshcore-dev/MeshCore/pull/1984#issuecomment-4099751589).
 
 ## 3. Watchdog
 
@@ -66,11 +69,10 @@ the radio and GPS to sleep, then switches off the same way the startup check doe
 ([#4033](https://github.com/meshcore-dev/MeshCore/pull/4033)), merged four days after v1.19.0, plus one line by
 [weebl2000](https://github.com/weebl2000) ([#4049](https://github.com/meshcore-dev/MeshCore/pull/4049), not merged
 yet) that keeps it counting while the chip sleeps. Drop this patch once a release has both.
-[When to expect that](../README.md#the-watchdog).
 
 The chip restarts if the main loop stops for 30 seconds (`WATCHDOG_TIMER_SECONDS` in `platformio.ini`). The
 watchdog keeps running during a USB update. This board's bootloader allows for that, and updating with it
-running was tested. An [OTA update over Bluetooth](../README.md#ota-update-over-bluetooth-untested) is UNTESTED
+running was tested over USB. An [OTA update over Bluetooth](../README.md#ota-update-over-bluetooth-untested) is UNTESTED
 on this board. The bootloader's code handles it the same way, and liamcottle
 [reports testing it](https://github.com/meshcore-dev/MeshCore/pull/4033) with the watchdog running.
 
@@ -131,3 +133,44 @@ tools/rak.py cli gps once -s       # get a fix now and set the clock
 Adverts carry the last GPS position with `gps advert share` (0,0 until the first fix after a start), or the
 stored `lat`/`lon` with `gps advert prefs`. `gps setloc` copies the current GPS position into the stored one.
 Indoors the receiver usually gets no fix, so neither position nor time is set.
+
+## Prompt for newer versions
+
+Open this folder in Claude Code and paste this when MeshCore has a new release. It carries the patches over
+and looks for newer power management work.
+
+```text
+Build the newest MeshCore repeater firmware for my RAK3401 1 W board, with this repo's patches. Read
+README.md, docs/firmware-patch.md and docs/batteries.md first.
+
+1. Find the newest repeater-v* release of https://github.com/meshcore-dev/MeshCore. Read its
+   docs/nrf52_power_management.md and what changed in power management since the version this repo uses.
+
+2. Make sure the firmware still does everything below. Where the release already does it, use MeshCore's
+   version and drop our patch. Where it doesn't, carry our patch over.
+   - Startup check: on battery below 3.3 V, switch off before the radio turns on. Wake on recharge or USB.
+   - Shutoff while running: on battery, read the voltage every 30 seconds. After 3 readings in a row below
+     3.2 V, call shutdownPeripherals() so the radio and GPS sleep too, then
+     initiateShutdown(SHUTDOWN_REASON_LOW_VOLTAGE).
+   - Watchdog: a frozen chip restarts by itself (MeshCore PR #4033), including when it freezes while asleep
+     (PR #4049). The board's loop() must call the parent's loop(), or the watchdog restarts the board every
+     30 seconds.
+   - The admin list survives a power cut during a save.
+   - The clock is set at every periodic GPS fix.
+
+3. Look for newer power management work in MeshCore's releases and pull requests. List what would help this
+   board, with your recommendation, and ask me before adding any of it.
+
+4. Keep the running shutoff below the startup level, and the startup level below the wake level. Keep the
+   running shutoff well above 2.9 V, where a RAK3401 cut out on a bench supply: transmitting at 1 W pulls the
+   battery down by about 0.2 V.
+
+5. Save each change as its own file in firmware/patches/. Edits made directly in firmware/MeshCore are lost on
+   the next build. Set the new version as the default in firmware/build.sh, then run it until it builds.
+
+6. Update README.md, docs/batteries.md and docs/firmware-patch.md, this prompt included: the new version, what
+   each patch does, a credit and link for every source, and what has not been tested on the board.
+
+7. Don't flash. Show me what changed and how to test it with a real battery drain and recharge. The board
+   transmits at 1 W on every start, so ask me first and confirm the antenna is attached.
+```

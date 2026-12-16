@@ -1,102 +1,136 @@
 # meshcore-rak1w-repeater
 
-**Problem:** when the battery runs low, a RAK3401 1 W [MeshCore](https://github.com/meshcore-dev/MeshCore)
-repeater gets stuck restarting. Each start sends a 1 W advert, which pulls the battery down and restarts
-the board again. The loop drains what is left and can erase the saved admin list.
+If your solar repeater went quiet overnight and came back on USB, check the battery, panel and wiring first.
+That's usually a flat battery, and this firmware can't add power.
 
-**Fix:** this patched firmware switches the board off when the battery is low: below 3.3 V at startup, before
-the radio turns on, and below 3.2 V while running. The board starts again by itself once the battery has
-recharged or USB is plugged in. If the chip freezes, a watchdog restarts it after 30 seconds.
+It's for RAK's 1 W kit (RAK3401 core, RAK13302 radio) running as a [MeshCore](https://github.com/meshcore-dev/MeshCore)
+repeater on one Li-ion or LiPo cell. Use it if low batteries leave yours restarting over and over, frozen until
+someone presses RESET, or with its admins gone. On any other board or battery, stick with stock.
 
-This is MeshCore v1.19.0 with [three patches](firmware/patches). They also protect the admin list from a power
-cut during a save, and set the clock at every periodic GPS fix.
-[How each part works and where it comes from](docs/firmware-patch.md).
+What you give up is the end of each charge. It switches off at 3.2 V, where stock runs on to
+[about 2.9 V](docs/firmware-patch.md#2-shutoff-while-running), and stays off until the battery is well back up.
 
-## Does it work?
+## Before you trust it
 
-Flashed to this board and tested on 2026-12-16:
+**Nobody has seen this board switch off, recharge from the sun and start again by itself.** It's built to, and
+it has worked for [others on bench supplies](docs/firmware-patch.md#does-it-work). With the startup check alone, one
+node of this kit still needed RESET. Here, only USB has woken it. Try it on the ground first.
 
-| Part | Result |
+**One Li-ion or LiPo cell only** (3.7 V nominal, 4.2 V full). That's what the RAK19007 base board charges,
+whatever firmware you run. LiFePO4 can have a third of its charge left and still be too low to start, and changing
+the limit won't fix the charger. LTO, sodium-ion and packs you can't identify are out too. "18650" is only a size,
+so check the chemistry, and that the pack can handle 1 W bursts. [Battery details](docs/batteries.md).
+
+| Part | What's been shown on the test board, 2026-12-16 |
 |---|---|
-| Startup check | Worked on the real battery: it switched the board off, and plugging in USB started it again |
-| Shutoff while running | Reacted correctly to a faked 3.0 V reading. The test skipped the final power-off, which is the same step the startup check uses |
-| Watchdog | Worked: frozen on purpose in two ways, the board restarted after 30 seconds both times |
-| Starting by itself after a recharge, and a freeze caused by real low voltage | Not tested yet |
+| Startup check | Worked on the real battery: switched the board off, and USB started it again |
+| Shutoff while running | Simulated: a faked 3.0 V reading set it off. The test stopped short of the real power-off |
+| Watchdog, restarts a frozen chip | Simulated: frozen on purpose two ways, back after 30 seconds both times. Untested on a real low-voltage freeze |
+| Safer admin save | Admins survived saves, a reboot and a low-battery shutdown. Untested: a power cut during a save |
+| Bluetooth update | Untested |
 
-## The watchdog
+It's MeshCore v1.19.0 with [three patches](docs/firmware-patch.md), which also set the clock at every periodic GPS
+fix.
 
-A watchdog is a timer inside the chip that restarts the board if the firmware stops responding. Low voltage
-[can freeze this hardware](https://github.com/meshcore-dev/MeshCore/issues/3883) until someone presses RESET.
-With the watchdog it should restart, and the startup check then keeps it off until the battery has recharged.
+## Is this your problem?
 
-[liamcottle](https://github.com/liamcottle) added it to MeshCore
-([#4033](https://github.com/meshcore-dev/MeshCore/pull/4033)) on 2026-12-07, four days after v1.19.0, so this
-repo patches it in. It should be in MeshCore's next release. No number or date has been announced; going by
-past releases, expect v1.20.0 around January or February 2027.
+| What you see | What it points to |
+|---|---|
+| Dead until USB or a charge, then fine | A flat battery. A bigger battery or panel will do more than firmware |
+| Comes and goes while the battery is low, and uptime keeps resetting | A restart loop. Every start sends a 1 W advert, which pulls the battery down again |
+| Battery charged, still dead until RESET | The chip froze at low voltage ([reported on this kit](https://github.com/meshcore-dev/MeshCore/issues/3883)) |
+| Back on the air, but you're not admin | The admin list was lost in a power cut ([happened to the test board](docs/admin-after-power-loss.md)) |
 
-The patch also has a fix by [weebl2000](https://github.com/weebl2000)
-([#4049](https://github.com/meshcore-dev/MeshCore/pull/4049)), not merged yet, that catches freezes while the
-chip sleeps.
+Then see what your firmware already does. Log in as admin in the app, open the Command Line and send
+`get pwrmgt.support`:
+
+- `unsupported`: no low-battery check. That's stock v1.18.0 and v1.19.0.
+- `supported`: you already have the startup check, as in stock v1.14.1 to v1.17.1. This build would add the
+  running shutoff and the watchdog.
+
+## What happens at 3.25 V
+
+A repeater that's already running on battery keeps going. Restart it at the same 3.25 V and it stays off.
+
+Starting takes 3.30 V. Once it's running, it switches off only after three readings in a row below 3.20 V, 30
+seconds apart, so one dip during a transmission doesn't count. A dip between readings isn't seen at all, and a weak
+battery can still crash the board that way.
+
+On USB both checks are skipped, so a board that runs fine on your desk tells you nothing about how it'll do on
+battery.
+
+## Should you wait for the next MeshCore?
+
+Only if the watchdog is all you need. It was [merged](https://github.com/meshcore-dev/MeshCore/pull/4033) after
+v1.19.0 and isn't in a release yet. MeshCore
+[switched the startup check off](https://github.com/meshcore-dev/MeshCore/pull/2377) because its fixed limit locked
+out other batteries, and [an adjustable one](https://github.com/meshcore-dev/MeshCore/pull/2088) is still being
+worked on. The running shutoff and the safer admin save aren't merged either.
 
 ## Build and flash
 
-Once:
+You need the board within reach, a USB data cable and a Mac. Once:
 
 ```sh
-brew install uv                              # runs tools/rak.py and installs the two below
+git clone https://github.com/ttroutman/meshcore-rak1w-repeater.git && cd meshcore-rak1w-repeater
+brew install uv                              # runs tools/rak.py, installs the rest
 uv tool install --python 3.12 platformio     # builds the firmware
 uv tool install adafruit-nrfutil             # flashes it
 ```
 
-Each time, **with the antenna attached** ([Li-ion or LiPo batteries only](#rules-for-this-board)):
+Each time, **with the antenna attached**:
 
 ```sh
-firmware/build.sh
 tools/rak.py snapshot                        # back up the settings
-tools/rak.py ports                           # shows the RAK3401's port
+firmware/build.sh
+tools/rak.py ports                           # shows the RAK3401's port, use it for <port>
 stty -f <port> 1200; sleep 2                 # restarts the board into flashing mode
 adafruit-nrfutil dfu serial -b 115200 --singlebank -p <port> \
   --package firmware/out/RAK_3401_repeater-repeater-v1.19.0-patched.zip
 tools/rak.py clock-set                       # flashing resets the clock
 ```
 
-For a newer MeshCore, run `firmware/build.sh repeater-v<version>`. It stops if a patch no longer fits.
-[This prompt](#prompt-for-newer-versions) does the whole upgrade.
+On Linux (untested), use `stty -F`, and name the port yourself: `tools/rak.py --port /dev/ttyACM0 snapshot`.
+
+**Check it worked.** `get pwrmgt.support` should now say `supported`, and `tools/rak.py cli get acl` should still
+list your admins. Then unplug USB and send `get pwrmgt.source` from the app. It should say `battery`.
+
+**Back to stock.** In [MeshCore's flasher](https://flasher.meshcore.io/), pick RAK WisMesh 1W Booster, then
+Repeater. Don't use Erase, it wipes the node's identity. Stock v1.19.0 reads the same settings files, but going back
+hasn't been tried here.
+
+For a newer MeshCore, use [this prompt](docs/firmware-patch.md#prompt-for-newer-versions).
 
 ## OTA update over Bluetooth (UNTESTED)
 
-**Not tried on this board yet.** The steps are from
-[MeshCore's guide](https://blog.meshcore.io/2026/04/02/nrf-ota-update). This board already has the
+The steps are from [MeshCore's guide](https://blog.meshcore.io/2026/04/02/nrf-ota-update). The test board has the
 [OTAFIX bootloader](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX) by
-[oltaco](https://github.com/oltaco) that MeshCore recommends for it.
-
-Your phone has to be within Bluetooth range of the repeater. Do the first update while you can still reach the
-board, with the antenna on and the battery charged.
+[oltaco](https://github.com/oltaco) that MeshCore recommends. Do the first one within reach of the board,
+with the antenna on and the battery charged.
 
 1. Run `firmware/build.sh` and copy the zip from `firmware/out/` to your phone. Don't unzip it.
-2. In the MeshCore app, log in to the repeater as admin, open the Command Line and send `start ota`. It should
-   answer `OK - mac: …`. From then until the board restarts, anyone in Bluetooth range can upload firmware to
-   it. Changed your mind? Send `reboot`.
+2. As admin, send `start ota` from the app's Command Line. It should answer `OK - mac: …`. Until the
+   board restarts, anyone in Bluetooth range can upload firmware to it. Changed your mind? Send `reboot`.
 3. In Nordic's nRF Device Firmware Update app
    ([Android](https://play.google.com/store/apps/details?id=no.nordicsemi.android.dfu),
    [iPhone](https://apps.apple.com/app/device-firmware-update/id1624454660)), set packet receipt notifications
    on, number of packets 8, disable resume on and force scanning on. On Android, also set request high MTU off.
-4. Pick the zip, pick `RAK3401_OTA`, and start the upload. It takes a few minutes.
-5. Log in again and send `clock sync`. Updating resets the clock.
+4. Pick the zip, pick `RAK3401_OTA` and start the upload.
+5. Log in again and send `clock sync`.
 
-**If the upload stops partway**, the repeater is off the mesh until one succeeds, because the new firmware
-overwrites the old one as it arrives. It shows up as `3401_DFU`, so retry from the phone. If that doesn't help,
-press RESET twice quickly and flash over USB.
+**If the upload stops partway**, the repeater is off the mesh until one succeeds. Retry from the phone, where it
+shows up as `3401_DFU`. If that doesn't help, press RESET twice quickly and flash over USB.
 
 ## Everyday commands
 
 ```sh
 tools/rak.py diagnose        # read-only health check, compared with the oldest backup
-tools/rak.py snapshot        # new full backup into backups/
 tools/rak.py cli get acl     # any CLI command
-tools/rak.py clock-set       # set the clock from this Mac (forward only)
 tools/rak.py monitor         # timestamped serial log into logs/
 ```
+
+Don't post `diagnose` output. It shows your admin keys, neighbors and any changed setting, guest
+password included. It also reads the private key, even with `--no-save`, but never prints or saves it.
 
 ## After a power loss
 
@@ -109,60 +143,18 @@ tools/rak.py monitor         # timestamped serial log into logs/
 ## Rules for this board
 
 - **Antenna on before power, reboot or flashing.** Every start sends a 1 W advert.
-- **Li-ion or LiPo batteries only.** MeshCore leaves the startup check switched off, because its fixed 3.3 V
-  cutoff stops LiFePO4 and similar batteries from starting. Our patch switches it on.
-- **Board missing from `tools/rak.py ports`?** Unplug the battery. A discharged one blocks USB.
+- **Board missing from `tools/rak.py ports`?** Unplug the battery. On the test board a run-down one blocked USB.
+  USB alone is fine for settings and flashing, but [the amplifier may need the battery](docs/batteries.md#which-rak13302).
 - **GPS goes in slot A only.** B, C and D share pins with the 1 W radio.
 - **`backups/` holds the node's private key.** Never commit or share it.
 
-| This board | |
+| The test board | Its radio settings aren't built into the firmware |
 |---|---|
 | Hardware | RAK3401 core, RAK13302 1 W LoRa, RAK19007 base, RAK12500 GPS |
 | Bootloader | 0.9.2-OTAFIX2.3-BP1.4 |
 | Radio | 910.525 MHz, 62.5 kHz, SF7, CR5, tx 22 (1 W out) |
 | Busy-mesh tuning | `txdelay` 1.5, `direct.txdelay` 1, `rxdelay` 3, `agc.reset.interval` 4, `multi.acks` 1, from [Austin Mesh's table](https://www.austinmesh.org/join/meshcore-setup/) for 10 to 14 neighbors (this board hears 8, on a busy channel) |
 | Public key | `A57EA7EF…9E89E1` |
-
-## Prompt for newer versions
-
-Open this folder in Claude Code and paste this when MeshCore has a new release. It carries the patches over
-and looks for newer power management work.
-
-```text
-Build the newest MeshCore repeater firmware for my RAK3401 1 W board, with this repo's patches. Read
-README.md and docs/firmware-patch.md first.
-
-1. Find the newest repeater-v* release of https://github.com/meshcore-dev/MeshCore. Read its
-   docs/nrf52_power_management.md and what changed in power management since the version this repo uses.
-
-2. Make sure the firmware still does everything below. Where the release already does it, use MeshCore's
-   version and drop our patch. Where it doesn't, carry our patch over.
-   - Startup check: on battery below 3.3 V, switch off before the radio turns on. Wake on recharge or USB.
-   - Shutoff while running: on battery, read the voltage every 30 seconds. After 3 readings in a row below
-     3.2 V, call shutdownPeripherals() so the radio and GPS sleep too, then
-     initiateShutdown(SHUTDOWN_REASON_LOW_VOLTAGE).
-   - Watchdog: a frozen chip restarts by itself (MeshCore PR #4033), including when it freezes while asleep
-     (PR #4049). The board's loop() must call the parent's loop(), or the watchdog restarts the board every
-     30 seconds.
-   - The admin list survives a power cut during a save.
-   - The clock is set at every periodic GPS fix.
-
-3. Look for newer power management work in MeshCore's releases and pull requests. List what would help this
-   board, with your recommendation, and ask me before adding any of it.
-
-4. Keep the startup level above the running shutoff, so the board can't switch on and off in a loop. Keep the
-   running shutoff well above 2.9 V, where this board loses power: transmitting at 1 W pulls the battery
-   down by about 0.2 V.
-
-5. Save each change as its own file in firmware/patches/. Edits made directly in firmware/MeshCore are lost on
-   the next build. Set the new version as the default in firmware/build.sh, then run it until it builds.
-
-6. Update README.md, this prompt and docs/firmware-patch.md: the new version, what each patch does, a credit
-   and link for every source, and what has not been tested on the board.
-
-7. Don't flash. Show me what changed and how to test it with a real battery drain and recharge. The board
-   transmits at 1 W on every start, so ask me first and confirm the antenna is attached.
-```
 
 ## Credits
 

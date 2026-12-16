@@ -1,7 +1,7 @@
 # RAK3401 1W MeshCore repeater - project notes for Claude
 
-Read `README.md` (rules, commands), `docs/firmware-patch.md` (what the patches do, what is unproven) and
-`docs/admin-after-power-loss.md` (open issue) first.
+Read `README.md` (rules, commands), `docs/firmware-patch.md` (what the patches do, what is unproven, the prompt for
+newer versions), `docs/batteries.md` (limits, RAK13302 power) and `docs/admin-after-power-loss.md` (open issue) first.
 
 - Talk to the board with `tools/rak.py` (`diagnose` is read-only and the right first step).
 - The board transmits 1 W on every boot. Before `reboot`, flashing, or `advert`, confirm the
