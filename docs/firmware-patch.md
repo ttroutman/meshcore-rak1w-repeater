@@ -69,6 +69,7 @@ Two pieces are still missing from this build:
 - **A watchdog** that restarts a locked-up chip after 30 seconds, so the startup check can run.
   [liamcottle](https://github.com/liamcottle) added it to MeshCore on 2026-12-07
   ([#4033](https://github.com/meshcore-dev/MeshCore/pull/4033)), four days after v1.19.0.
+  [What it does and when to expect it](../README.md#coming-next-the-watchdog).
 
 The [prompt in the README](../README.md#prompt-for-newer-versions) adds both when it builds a newer version.
 

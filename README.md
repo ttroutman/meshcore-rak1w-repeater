@@ -20,12 +20,26 @@ GPS fix. [How each part works and where it comes from](docs/firmware-patch.md).
 - **A frozen chip.** Low voltage sometimes freezes the chip instead of restarting it. The check never
   runs, and the board needs a reset. This has been
   [reported on the same hardware](https://github.com/meshcore-dev/MeshCore/issues/3883) with the check on.
-  MeshCore has since added a [watchdog](https://github.com/meshcore-dev/MeshCore/pull/4033) that restarts a
-  frozen chip. It came after v1.19.0, so it is not in this build.
+  MeshCore's [new watchdog](#coming-next-the-watchdog) is meant to solve this.
 - **Other battery types.** Use Li-ion or LiPo only. LiFePO4, LTO and sodium-ion spend much of their
   charge below 3.3 V, so the board would refuse to start.
 
 **Status:** flashed to this board on 2026-12-13. Not yet tested through a full drain and recharge.
+
+## Coming next: the watchdog
+
+A watchdog is a timer inside the chip that restarts the board if the firmware stops responding.
+[liamcottle](https://github.com/liamcottle) added one to MeshCore
+([#4033](https://github.com/meshcore-dev/MeshCore/pull/4033)), set to 30 seconds and on by default for this
+board. A frozen chip would then restart by itself, and this repo's battery check would switch the board off
+until the battery has recharged.
+
+- **Which version:** not in v1.19.0, so not in this build. It was merged on 2026-12-07, four days after that
+  release, and should be in the next one. MeshCore hasn't announced a number or date. Going by past releases,
+  expect v1.20.0 around January or February 2027.
+- **Not proven yet:** the pull request doesn't mention a low-battery test. It also stops counting while the chip
+  sleeps, so it can miss some freezes. [weebl2000](https://github.com/weebl2000) has proposed a fix
+  ([#4049](https://github.com/meshcore-dev/MeshCore/pull/4049)) that isn't merged yet.
 
 ## Build and flash
 
@@ -102,8 +116,9 @@ low-battery protection. Read README.md and docs/firmware-patch.md first.
    - Shutoff while running: on battery, read the voltage every 30 seconds. After 3 readings in a row below
      3.2 V, call shutdownPeripherals() so the radio and GPS sleep too, then
      initiateShutdown(SHUTDOWN_REASON_LOW_VOLTAGE). Start from checkRuntimeVoltage() in MeshCore PR #2019.
-   - Watchdog: a frozen chip restarts by itself (MeshCore PR #4033). If you add a loop() to the board class,
-     call the parent's loop() in it, or the watchdog will restart the board every 30 seconds.
+   - Watchdog: a frozen chip restarts by itself (MeshCore PR #4033), including when it freezes while asleep
+     (PR #4049). If you add a loop() to the board class, call the parent's loop() in it, or the watchdog will
+     restart the board every 30 seconds.
    - The admin list survives a power cut during a save.
    - The clock is set at every periodic GPS fix.
 
