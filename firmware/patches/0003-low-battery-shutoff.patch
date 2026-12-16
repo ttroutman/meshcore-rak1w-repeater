@@ -1,0 +1,76 @@
+Low-battery shutoff: after three readings in a row below 3.2 V, 30 seconds apart, switch the board off until
+the battery has recharged or USB is plugged in.
+
+Adapted from checkRuntimeVoltage() by weebl2000 (https://github.com/meshcore-dev/MeshCore/pull/2019, closed
+without being merged).
+
+diff --git a/variants/rak3401/RAK3401Board.cpp b/variants/rak3401/RAK3401Board.cpp
+index 6f59be4..8d39b54 100644
+--- a/variants/rak3401/RAK3401Board.cpp
++++ b/variants/rak3401/RAK3401Board.cpp
+@@ -27,8 +27,31 @@ void RAK3401Board::initiateShutdown(uint8_t reason) {
+ 
+   enterSystemOff(reason);
+ }
++
++// Switch off before the battery gets low enough to freeze the chip
++void RAK3401Board::checkRuntimeVoltage() {
++  if (millis() - last_voltage_check < 30000) return;
++  last_voltage_check = millis();
++
++  // USB power and readings under 1 V don't count, same as the boot check
++  uint16_t mv = getBattMilliVolts();
++  bool low = !isExternalPowered() && mv > 1000 && mv < PWRMGT_VOLTAGE_RUNTIME;
++  low_voltage_count = low ? low_voltage_count + 1 : 0;
++
++  if (low_voltage_count >= 3) {   // 3 in a row, so a dip during a transmit doesn't count
++    shutdownPeripherals();        // the radio and GPS would keep drawing power otherwise
++    initiateShutdown(SHUTDOWN_REASON_LOW_VOLTAGE);
++  }
++}
+ #endif
+ 
++void RAK3401Board::loop() {
++  NRF52BoardDCDC::loop();   // feeds the watchdog
++#ifdef NRF52_POWER_MANAGEMENT
++  checkRuntimeVoltage();
++#endif
++}
++
+ void RAK3401Board::begin() {
+   NRF52BoardDCDC::begin();
+   // Voltage protection can enter SYSTEMOFF before radio_init() is reached.
+diff --git a/variants/rak3401/RAK3401Board.h b/variants/rak3401/RAK3401Board.h
+index 3a080d5..53d6379 100644
+--- a/variants/rak3401/RAK3401Board.h
++++ b/variants/rak3401/RAK3401Board.h
+@@ -14,11 +14,16 @@
+ class RAK3401Board : public NRF52BoardDCDC {
+ protected:
+ #ifdef NRF52_POWER_MANAGEMENT
++  uint32_t last_voltage_check = 0;
++  uint8_t low_voltage_count = 0;
++
++  void checkRuntimeVoltage();
+   void initiateShutdown(uint8_t reason) override;
+ #endif
+ public:
+   RAK3401Board() : NRF52Board("RAK3401_OTA") {}
+   void begin();
++  void loop() override;
+ 
+   #define BATTERY_SAMPLES 8
+ 
+diff --git a/variants/rak3401/variant.h b/variants/rak3401/variant.h
+index 3132d42..633df4a 100644
+--- a/variants/rak3401/variant.h
++++ b/variants/rak3401/variant.h
+@@ -81,6 +81,8 @@ extern "C"
+ // Power management boot protection threshold (millivolts)
+ // Set to 0 to disable boot protection
+ #define PWRMGT_VOLTAGE_BOOTLOCK 3300   // Won't boot below this voltage (mV)
++// Switch off while running below this voltage (mV). Keep it under PWRMGT_VOLTAGE_BOOTLOCK.
++#define PWRMGT_VOLTAGE_RUNTIME  3200
+ // LPCOMP wake configuration (voltage recovery from SYSTEMOFF)
+ // AIN3 = P0.05 = PIN_A0 / PIN_VBAT_READ
+ #define PWRMGT_LPCOMP_AIN 3

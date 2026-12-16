@@ -46,8 +46,9 @@ Others have found the same problem. These open MeshCore pull requests fix it the
 
 ## Still open
 
-The patched firmware was flashed on 2026-12-13. Admins survive a save and a reboot. A power cut during a
-save has not been tested.
+The patched firmware was flashed on 2026-12-13. Admins survive a save and a reboot. On 2026-12-16 both were still
+there after the battery had run down and the startup check had switched the board off. A power cut during a save
+has not been tested.
 
 After the next real power loss, run `tools/rak.py diagnose` before touching anything. If the ACL is empty
 even with the patch, the cause is something other than an interrupted save.

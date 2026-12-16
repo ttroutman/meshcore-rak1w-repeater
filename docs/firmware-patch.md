@@ -1,7 +1,12 @@
-# The firmware patch
+# The firmware patches
 
-[One patch](../firmware/patches/0001-rak3401-power-mgmt-atomic-acl-gps-resync.patch) on top of
-[MeshCore](https://github.com/meshcore-dev/MeshCore) v1.19.0, with three changes.
+Three patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) v1.19.0:
+
+| File in `firmware/patches/` | What it does |
+|---|---|
+| `0001-rak3401-power-mgmt-atomic-acl-gps-resync.patch` | [Battery check at startup](#1-battery-check-at-startup), [admin list save](#4-admin-list-save), [GPS clock](#5-gps-clock) |
+| `0002-watchdog.patch` | [Watchdog](#3-watchdog) |
+| `0003-low-battery-shutoff.patch` | [Shutoff while running](#2-shutoff-while-running) |
 
 ## 1. Battery check at startup
 
@@ -28,6 +33,7 @@ Readings under 1 V are ignored, so a board with no battery still starts.
 | Setting in `variants/rak3401/variant.h` | Value | Meaning |
 |---|---|---|
 | `PWRMGT_VOLTAGE_BOOTLOCK` | `3300` | Lowest battery voltage to start on, in mV |
+| `PWRMGT_VOLTAGE_RUNTIME` | `3200` | Switches off below this while running, in mV (added by patch 3) |
 | `PWRMGT_LPCOMP_AIN` | `3` | Battery sense pin (AIN3, P0.05) |
 | `PWRMGT_LPCOMP_REFSEL` | `4` | Wake level: 5/8 of the chip's supply voltage |
 
@@ -41,9 +47,32 @@ tools/rak.py cli get pwrmgt.bootmv       # battery voltage at the last start
 tools/rak.py cli get pwrmgt.bootreason   # why it last restarted and shut down
 ```
 
-### Does it work?
+## 2. Shutoff while running
 
-On a bench supply, yes. On a real battery, the only report found for this hardware says no.
+**Source:** adapted from `checkRuntimeVoltage()` by [weebl2000](https://github.com/weebl2000)
+([#2019](https://github.com/meshcore-dev/MeshCore/pull/2019), closed without being merged). MeshCore has the
+shutdown code, but nothing calls it while the board is running.
+
+On battery, the board reads the voltage every 30 seconds. After three readings in a row below 3.2 V it puts
+the radio and GPS to sleep, then switches off the same way the startup check does. It wakes the same way too.
+
+- Three in a row, because each 1 W transmission pulls the voltage down by about 0.2 V for a moment.
+- Below the 3.3 V startup level, so the board can't switch on and off in a loop.
+- Above 2.9 V, where this board loses power.
+
+## 3. Watchdog
+
+**Source:** MeshCore's own code by [liamcottle](https://github.com/liamcottle)
+([#4033](https://github.com/meshcore-dev/MeshCore/pull/4033)), merged four days after v1.19.0, plus one line by
+[weebl2000](https://github.com/weebl2000) ([#4049](https://github.com/meshcore-dev/MeshCore/pull/4049), not merged
+yet) that keeps it counting while the chip sleeps. Drop this patch once a release has both.
+[When to expect that](../README.md#the-watchdog).
+
+The chip restarts if the main loop stops for 30 seconds (`WATCHDOG_TIMER_SECONDS` in `platformio.ini`). The
+watchdog keeps running during a USB update. This board's bootloader allows for that, and updating with it
+running was tested.
+
+## Does it work?
 
 | Test | Battery check | Result |
 |---|---|---|
@@ -51,29 +80,25 @@ On a bench supply, yes. On a real battery, the only report found for this hardwa
 | RAK4631, bench supply, v1.18.0 ([petkorazzi](https://github.com/meshcore-dev/MeshCore/issues/3883#issuecomment-7085584327)) | on | Restarted by itself |
 | RAK3401 1 W, Li-ion, v1.17.1 ([Mitch1200](https://github.com/meshcore-dev/MeshCore/issues/3883)) | on | Still dead at 3.92 V, needed RESET |
 | RAK3401 1 W, Li-ion, v1.18.0 ([Mitch1200](https://github.com/meshcore-dev/MeshCore/issues/3883)) | off | Still dead at 4.02 V, needed RESET |
-| This board, v1.19.0 with this patch | on | Runs and reports correctly on USB. Not yet drained on battery |
+| This board on its battery, v1.19.0 with patch 1 | on | Switched off below 3.3 V, started when USB was plugged in (boot record read on 2026-12-16) |
 
-The likely reason is that low voltage [often locks the chip up](https://github.com/meshcore-dev/MeshCore/issues/1629#issuecomment-3920223790)
-instead of restarting it, and a startup check can't help a chip that never restarts. v1.18.0 also
-[loosened the wake-up setting](https://github.com/meshcore-dev/MeshCore/pull/3002) to make recovery more
-likely, so v1.19.0 may do better than v1.17.1 did.
+The two failures are the reason for patches 2 and 3: low voltage
+[often locks the chip up](https://github.com/meshcore-dev/MeshCore/issues/1629#issuecomment-3920223790) instead
+of restarting it, and a startup check can't help a chip that never restarts.
 
-To settle it for this board, let the battery run flat, recharge it without touching the board, then
-read `pwrmgt.bootreason`. `Reset: Wake from LPCOMP; Shutdown: Boot Protection` means the fix worked.
+Patches 2 and 3 were tested on this board on 2026-12-16, using a test build with extra USB commands that
+freeze the board and fake a low reading:
 
-Two pieces are still missing from this build:
+| Test | Result |
+|---|---|
+| Main loop stuck, chip busy | Restarted after 30 seconds, recorded as `Reset: Watchdog` |
+| Main loop stuck, chip asleep | Same |
+| Faked 3.0 V reading on battery | Shut down at the third reading, recorded as `Shutdown: Low Voltage`. The test build restarted instead of powering off |
 
-- **Switching off while running,** before the voltage gets low enough to lock the chip up. MeshCore has the
-  shutdown code, but nothing calls it. [weebl2000](https://github.com/weebl2000) wrote the missing check in
-  [#2019](https://github.com/meshcore-dev/MeshCore/pull/2019), which was closed without being merged.
-- **A watchdog** that restarts a locked-up chip after 30 seconds, so the startup check can run.
-  [liamcottle](https://github.com/liamcottle) added it to MeshCore on 2026-12-07
-  ([#4033](https://github.com/meshcore-dev/MeshCore/pull/4033)), four days after v1.19.0.
-  [What it does and when to expect it](../README.md#coming-next-the-watchdog).
+**Still to test:** let the battery run flat, recharge it without touching the board, then read
+`pwrmgt.bootreason`. `Reset: Wake from LPCOMP` means the board switched off and came back by itself.
 
-The [prompt in the README](../README.md#prompt-for-newer-versions) adds both when it builds a newer version.
-
-## 2. Admin list save
+## 4. Admin list save
 
 **Source:** written for this repo. The same approach is proposed to MeshCore in three open pull requests:
 [#2386](https://github.com/meshcore-dev/MeshCore/pull/2386) by [winnieXY](https://github.com/winnieXY),
@@ -85,7 +110,7 @@ Stock firmware deletes the admin list and then writes the new one, so losing pow
 admin. The patch writes the new list to `/s_contacts.tmp` and renames it into place, so there is always
 one complete copy. [How the loss showed up on this board](admin-after-power-loss.md).
 
-## 3. GPS clock
+## 5. GPS clock
 
 **Source:** one line added to the RAK12500 GPS code by [fdlamotte](https://github.com/fdlamotte)
 ([#3753](https://github.com/meshcore-dev/MeshCore/pull/3753),

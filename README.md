@@ -4,42 +4,42 @@
 repeater gets stuck restarting. Each start sends a 1 W advert, which pulls the battery down and restarts
 the board again. The loop drains what is left and can erase the saved admin list.
 
-**Fix:** this patched firmware checks the battery at every start, before it turns the radio on. Below 3.3 V
-it switches the board off instead. The board starts again by itself once the battery has recharged or USB
-is plugged in.
+**Fix:** this patched firmware switches the board off when the battery is low: below 3.3 V at startup, before
+the radio turns on, and below 3.2 V while running. The board starts again by itself once the battery has
+recharged or USB is plugged in. If the chip freezes, a watchdog restarts it after 30 seconds.
 
-The check is MeshCore's own code, which stock firmware has left out since v1.18.0.
-[The patch](firmware/patches/0001-rak3401-power-mgmt-atomic-acl-gps-resync.patch) turns it back on for v1.19.0.
-It also protects the admin list from a power cut during a save, and sets the clock at every periodic
-GPS fix. [How each part works and where it comes from](docs/firmware-patch.md).
+This is MeshCore v1.19.0 with [three patches](firmware/patches). They also protect the admin list from a power
+cut during a save, and set the clock at every periodic GPS fix.
+[How each part works and where it comes from](docs/firmware-patch.md).
 
-## What it does not fix
+## Does it work?
 
-- **Running the battery flat.** The check only happens at startup. A running repeater keeps going until
-  the battery gives out. `tools/rak.py cli powersaving on` makes it last longer.
-- **A frozen chip.** Low voltage sometimes freezes the chip instead of restarting it. The check never
-  runs, and the board needs a reset. This has been
-  [reported on the same hardware](https://github.com/meshcore-dev/MeshCore/issues/3883) with the check on.
-  MeshCore's [new watchdog](#coming-next-the-watchdog) is meant to solve this.
-- **Other battery types.** Use Li-ion or LiPo only. LiFePO4, LTO and sodium-ion spend much of their
-  charge below 3.3 V, so the board would refuse to start.
+Flashed to this board and tested on 2026-12-16:
 
-**Status:** flashed to this board on 2026-12-13. Not yet tested through a full drain and recharge.
+| Part | Result |
+|---|---|
+| Startup check | Worked on the real battery: it switched the board off, and plugging in USB started it again |
+| Shutoff while running | Reacted correctly to a faked 3.0 V reading. The test skipped the final power-off, which is the same step the startup check uses |
+| Watchdog | Worked: frozen on purpose in two ways, the board restarted after 30 seconds both times |
+| Starting by itself after a recharge, and a freeze caused by real low voltage | Not tested yet |
 
-## Coming next: the watchdog
+**Li-ion or LiPo batteries only.** LiFePO4, LTO and sodium-ion spend much of their charge below 3.3 V, so the
+board would refuse to start.
 
-A watchdog is a timer inside the chip that restarts the board if the firmware stops responding.
-[liamcottle](https://github.com/liamcottle) added one to MeshCore
-([#4033](https://github.com/meshcore-dev/MeshCore/pull/4033)), set to 30 seconds and on by default for this
-board. A frozen chip would then restart by itself, and this repo's battery check would switch the board off
-until the battery has recharged.
+## The watchdog
 
-- **Which version:** not in v1.19.0, so not in this build. It was merged on 2026-12-07, four days after that
-  release, and should be in the next one. MeshCore hasn't announced a number or date. Going by past releases,
-  expect v1.20.0 around January or February 2027.
-- **Not proven yet:** the pull request doesn't mention a low-battery test. It also stops counting while the chip
-  sleeps, so it can miss some freezes. [weebl2000](https://github.com/weebl2000) has proposed a fix
-  ([#4049](https://github.com/meshcore-dev/MeshCore/pull/4049)) that isn't merged yet.
+A watchdog is a timer inside the chip that restarts the board if the firmware stops responding. Low voltage
+[can freeze this hardware](https://github.com/meshcore-dev/MeshCore/issues/3883) until someone presses RESET.
+With the watchdog it should restart, and the startup check then keeps it off until the battery has recharged.
+
+[liamcottle](https://github.com/liamcottle) added it to MeshCore
+([#4033](https://github.com/meshcore-dev/MeshCore/pull/4033)) on 2026-12-07, four days after v1.19.0, so this
+repo patches it in. It should be in MeshCore's next release. No number or date has been announced; going by
+past releases, expect v1.20.0 around January or February 2027.
+
+The patch also has a fix by [weebl2000](https://github.com/weebl2000)
+([#4049](https://github.com/meshcore-dev/MeshCore/pull/4049)), not merged yet, that catches freezes while the
+chip sleeps.
 
 ## Build and flash
 
@@ -63,7 +63,7 @@ adafruit-nrfutil dfu serial -b 115200 --singlebank -p <port> \
 tools/rak.py clock-set                       # flashing resets the clock
 ```
 
-For a newer MeshCore, run `firmware/build.sh repeater-v<version>`. It stops if the patch no longer fits.
+For a newer MeshCore, run `firmware/build.sh repeater-v<version>`. It stops if a patch no longer fits.
 [This prompt](#prompt-for-newer-versions) does the whole upgrade.
 
 ## Everyday commands
@@ -96,29 +96,30 @@ tools/rak.py monitor         # timestamped serial log into logs/
 | Hardware | RAK3401 core, RAK13302 1 W LoRa, RAK19007 base, RAK12500 GPS |
 | Bootloader | 0.9.2-OTAFIX2.3-BP1.4 |
 | Radio | 910.525 MHz, 62.5 kHz, SF7, CR5, tx 22 (1 W out) |
+| Busy-mesh tuning | `txdelay` 1.5, `direct.txdelay` 1, `rxdelay` 3, `agc.reset.interval` 4, `multi.acks` 1, from [Austin Mesh's table](https://www.austinmesh.org/join/meshcore-setup/) for 10 to 14 neighbors (this board hears 8, on a busy channel) |
 | Public key | `A57EA7EF…9E89E1` |
 
 ## Prompt for newer versions
 
 Open this folder in Claude Code and paste this when MeshCore has a new release. It carries the patches over
-and adds the low-battery protection that is still missing here.
+and looks for newer power management work.
 
 ```text
-Build the newest MeshCore repeater firmware for my RAK3401 1 W board, with this repo's patches and full
-low-battery protection. Read README.md and docs/firmware-patch.md first.
+Build the newest MeshCore repeater firmware for my RAK3401 1 W board, with this repo's patches. Read
+README.md and docs/firmware-patch.md first.
 
 1. Find the newest repeater-v* release of https://github.com/meshcore-dev/MeshCore. Read its
    docs/nrf52_power_management.md and what changed in power management since the version this repo uses.
 
-2. Make sure the firmware does everything below. Where the release already does it, use MeshCore's version
-   and drop our patch. Where it doesn't, port or write the smallest patch that does.
+2. Make sure the firmware still does everything below. Where the release already does it, use MeshCore's
+   version and drop our patch. Where it doesn't, carry our patch over.
    - Startup check: on battery below 3.3 V, switch off before the radio turns on. Wake on recharge or USB.
    - Shutoff while running: on battery, read the voltage every 30 seconds. After 3 readings in a row below
      3.2 V, call shutdownPeripherals() so the radio and GPS sleep too, then
-     initiateShutdown(SHUTDOWN_REASON_LOW_VOLTAGE). Start from checkRuntimeVoltage() in MeshCore PR #2019.
+     initiateShutdown(SHUTDOWN_REASON_LOW_VOLTAGE).
    - Watchdog: a frozen chip restarts by itself (MeshCore PR #4033), including when it freezes while asleep
-     (PR #4049). If you add a loop() to the board class, call the parent's loop() in it, or the watchdog will
-     restart the board every 30 seconds.
+     (PR #4049). The board's loop() must call the parent's loop(), or the watchdog restarts the board every
+     30 seconds.
    - The admin list survives a power cut during a save.
    - The clock is set at every periodic GPS fix.
 
@@ -147,6 +148,11 @@ Built on [MeshCore](https://github.com/meshcore-dev/MeshCore) by Scott Powell an
 - **Battery check:** written by [entr0p1](https://github.com/entr0p1)
   ([#1413](https://github.com/meshcore-dev/MeshCore/pull/1413)), brought to the RAK3401 by
   [samschlegel](https://github.com/samschlegel) ([#1984](https://github.com/meshcore-dev/MeshCore/pull/1984)).
+- **Shutoff while running:** adapted from [weebl2000](https://github.com/weebl2000)'s
+  [#2019](https://github.com/meshcore-dev/MeshCore/pull/2019).
+- **Watchdog:** written by [liamcottle](https://github.com/liamcottle)
+  ([#4033](https://github.com/meshcore-dev/MeshCore/pull/4033)), with a fix by
+  [weebl2000](https://github.com/weebl2000) ([#4049](https://github.com/meshcore-dev/MeshCore/pull/4049)).
 - **Admin list:** written for this repo. The same approach is proposed to MeshCore by
   [winnieXY](https://github.com/winnieXY) ([#2386](https://github.com/meshcore-dev/MeshCore/pull/2386)),
   [benallfree](https://github.com/benallfree) ([#3254](https://github.com/meshcore-dev/MeshCore/pull/3254)) and

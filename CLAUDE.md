@@ -1,6 +1,6 @@
 # RAK3401 1W MeshCore repeater - project notes for Claude
 
-Read `README.md` (rules, commands), `docs/firmware-patch.md` (what the patch does, what is unproven) and
+Read `README.md` (rules, commands), `docs/firmware-patch.md` (what the patches do, what is unproven) and
 `docs/admin-after-power-loss.md` (open issue) first.
 
 - Talk to the board with `tools/rak.py` (`diagnose` is read-only and the right first step).
