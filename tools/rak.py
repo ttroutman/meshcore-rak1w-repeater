@@ -297,8 +297,9 @@ def cmd_diagnose(args) -> None:
             findings.append(("OK", "identity (public + private key) matches baseline"))
         admins = [ln for ln in snap["get acl"] if re.match(r"^[0-9A-F]{2} [0-9A-F]{64}$", ln)]
         if not admins:
-            findings.append(("BAD", "ACL is empty: saved admins were lost. Blank-password logins from the app "
-                             f"will fail; the admin password is probably back to the stock '{DEFAULT_PASSWORD_HINT}'."))
+            findings.append(("BAD", "ACL is empty: saved admins were lost. A blank-password login now gets guest access "
+                             "at most. Log in once with the admin password and your key is saved again. If the other "
+                             f"settings were lost too, the password is back to the stock '{DEFAULT_PASSWORD_HINT}'."))
 
     # 3. radio / power
     core_j, pk_j = js(core), js(packets)
