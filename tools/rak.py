@@ -5,7 +5,7 @@
 # ///
 """Serial helper for the RAK3401 1W MeshCore repeater.
 
-    tools/rak.py ports                 list candidate serial ports
+    tools/rak.py ports                 list USB serial devices by name
     tools/rak.py cli <command...>      send one CLI command, print the reply
     tools/rak.py snapshot              save all settings (+ private key) to backups/
     tools/rak.py diagnose              read-only health check, diffed against a baseline backup
@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import glob
 import json
 import os
 import re
@@ -29,11 +28,13 @@ import time
 from pathlib import Path
 
 import serial
+from serial.tools import list_ports
 
 ROOT = Path(__file__).resolve().parent.parent
 BACKUPS = ROOT / "backups"
 LOGS = ROOT / "logs"
 BAUD = 115200
+USB_NAME = "RAK3401"  # the board reports itself as "WisCore RAK3401 Board"
 DEFAULT_CLOCK_EPOCH = 1715770351  # firmware's cold-boot clock: 15 May 2024 10:52 UTC
 DEFAULT_PASSWORD_HINT = "password"  # stock ADMIN_PASSWORD; the CLI cannot read the current one
 
@@ -54,20 +55,31 @@ CRITICAL = ["get public.key", "get radio", "get acl", "get name", "get repeat", 
 VOLATILE = {"gps", "sensor list"}
 
 
+def usb_ports() -> list:
+    return sorted((p for p in list_ports.comports() if "usbmodem" in p.device), key=lambda p: p.device)
+
+
+def describe(ports: list) -> str:
+    return "\n".join(f"  {p.device}  {p.product or '(no name)'}" for p in ports) or "  none"
+
+
 def find_port(explicit: str | None) -> str:
+    """The attached RAK3401. Never guesses: other devices also show up as usbmodem ports."""
     if explicit:
         return explicit
-    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
-    if not ports:
-        sys.exit(
-            "No /dev/cu.usbmodem* port found - the board is not enumerating on USB.\n"
-            "  1. Unplug the battery from the base board (a discharged battery blocks USB).\n"
-            "  2. Use a known data-capable USB cable, directly into the Mac.\n"
-            "  3. Re-run:  tools/rak.py ports"
-        )
-    if len(ports) > 1:
-        print(f"Multiple ports {ports}; using {ports[0]} (override with --port)", file=sys.stderr)
-    return ports[0]
+    ports = usb_ports()
+    boards = [p for p in ports if USB_NAME in (p.product or "")]
+    if len(boards) == 1:
+        return boards[0].device
+    if boards:
+        sys.exit(f"More than one {USB_NAME} attached, choose one with --port:\n{describe(boards)}")
+    sys.exit(
+        f"No {USB_NAME} found on USB.\n"
+        "  1. Unplug the battery from the base board (a discharged battery blocks USB).\n"
+        "  2. Use a known data-capable USB cable, directly into the Mac.\n"
+        "  3. Re-run:  tools/rak.py ports\n"
+        f"USB serial devices attached now:\n{describe(ports)}"
+    )
 
 
 class Repeater:
@@ -138,7 +150,7 @@ def parse_backup(path: Path) -> dict[str, list[str]]:
     return data
 
 
-def latest_backup() -> Path | None:
+def baseline_backup() -> Path | None:
     files = sorted(BACKUPS.glob("meshcore-rak1w-backup-*.txt"))
     return files[0] if files else None  # oldest = the known-good baseline
 
@@ -172,8 +184,7 @@ def parse_clock(reply: list[str]) -> dt.datetime | None:
 
 
 def cmd_ports(args) -> None:
-    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
-    print("\n".join(ports) if ports else "none (board not enumerating - see README troubleshooting)")
+    print(describe(usb_ports()))
 
 
 def cmd_cli(args) -> None:
@@ -198,7 +209,7 @@ def cmd_snapshot(args) -> None:
 
 
 def cmd_diagnose(args) -> None:
-    base_path = Path(args.baseline) if args.baseline else latest_backup()
+    base_path = Path(args.baseline) if args.baseline else baseline_backup()
     baseline = parse_backup(base_path) if base_path and base_path.exists() else {}
     rep = Repeater(find_port(args.port))
     try:
@@ -347,7 +358,7 @@ def cmd_monitor(args) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--port", help="serial port (default: first /dev/cu.usbmodem*)")
+    p.add_argument("--port", help="serial port (default: the attached RAK3401)")
     sub = p.add_subparsers(dest="sub", required=True)
     sub.add_parser("ports").set_defaults(fn=cmd_ports)
     c = sub.add_parser("cli")
