@@ -10,7 +10,10 @@ if [ ! -d "$SRC/.git" ]; then
   git clone --depth 1 --branch "$TAG" https://github.com/meshcore-dev/MeshCore.git "$SRC"
 fi
 cd "$SRC"
-git checkout -q -- . && git checkout -q "$TAG"
+# a shallow clone only has the version it was made with; fetch any other one
+git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || git fetch -q --depth 1 origin tag "$TAG"
+# start clean: undo the last build's patches, including files they added
+git checkout -q -- . && git clean -fdq && git checkout -q "$TAG"
 for p in "$HERE"/patches/*.patch; do
   echo "applying $(basename "$p")"
   git apply "$p"
