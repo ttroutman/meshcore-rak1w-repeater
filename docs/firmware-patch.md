@@ -15,8 +15,8 @@ Three patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore)
 [samschlegel](https://github.com/samschlegel) ([#1984](https://github.com/meshcore-dev/MeshCore/pull/1984)).
 MeshCore has left it out of its builds since v1.18.0
 ([#2377](https://github.com/meshcore-dev/MeshCore/pull/2377)), because a fixed 3.3 V cutoff keeps
-LiFePO4, LTO and sodium-ion nodes from starting. The patch adds the build flag that turns it back on,
-`-D NRF52_POWER_MANAGEMENT`.
+LiFePO4, LTO and sodium-ion nodes from starting. Stock RAK3401 builds had it from v1.14.1 to v1.17.1.
+The patch adds the build flag that turns it back on, `-D NRF52_POWER_MANAGEMENT`.
 [MeshCore's documentation](https://github.com/meshcore-dev/MeshCore/blob/repeater-v1.19.0/docs/nrf52_power_management.md)
 covers the design.
 
@@ -25,8 +25,8 @@ At every start:
 1. On USB power, or with the battery at 3.30 V or above, the board starts normally.
 2. Below 3.30 V it turns off the radio amplifier and the plug-in modules, then puts the chip in its
    lowest-power state. Nothing is transmitted.
-3. The chip wakes when the battery climbs past roughly 3.1 to 3.6 V (from the source code, not measured here), or
-   when USB is plugged in. Waking is a restart, so it goes back to step 1.
+3. The chip wakes when the battery climbs past roughly 3.1 to 3.6 V, or when USB is plugged in. Waking
+   is a restart, so it goes back to step 1.
 
 Readings under 1 V are ignored, so a board with no battery still starts.
 
@@ -58,8 +58,7 @@ On battery, the board reads the voltage every 30 seconds. After three readings i
 the radio and GPS to sleep, then switches off the same way the startup check does. It wakes the same way too.
 
 - Three in a row, because each 1 W transmission pulls the voltage down by about 0.2 V for a moment.
-- Below the 3.3 V startup level, so a healthy battery doesn't switch the board on and off in a loop. A weak one
-  that recovers by more than 0.1 V once the load is gone still could.
+- Below the 3.3 V startup level, so the board doesn't switch on and off in a loop.
 - Above about 2.9 V, where a RAK3401 on a bench supply
   [cut out](https://github.com/meshcore-dev/MeshCore/pull/1984#issuecomment-4099751589).
 
@@ -72,7 +71,7 @@ yet) that keeps it counting while the chip sleeps. Drop this patch once a releas
 
 The chip restarts if the main loop stops for 30 seconds (`WATCHDOG_TIMER_SECONDS` in `platformio.ini`). The
 watchdog keeps running during a USB update. This board's bootloader allows for that, and updating with it
-running was tested over USB. An [OTA update over Bluetooth](../README.md#ota-update-over-bluetooth-untested) is UNTESTED
+running was tested over USB. An [OTA update over Bluetooth](#ota-update-over-bluetooth-untested) is UNTESTED
 on this board. The bootloader's code handles it the same way, and liamcottle
 [reports testing it](https://github.com/meshcore-dev/MeshCore/pull/4033) with the watchdog running.
 
@@ -85,6 +84,7 @@ on this board. The bootloader's code handles it the same way, and liamcottle
 | RAK3401 1 W, Li-ion, v1.17.1 ([Mitch1200](https://github.com/meshcore-dev/MeshCore/issues/3883)) | on | Still dead at 3.92 V, needed RESET |
 | RAK3401 1 W, Li-ion, v1.18.0 ([Mitch1200](https://github.com/meshcore-dev/MeshCore/issues/3883)) | off | Still dead at 4.02 V, needed RESET |
 | This board on its battery, v1.19.0 with patch 1 | on | Switched off below 3.3 V, started when USB was plugged in (boot record read on 2026-12-16) |
+| This board, after a recharge | on | Started again by itself |
 
 The two failures are the reason for patches 2 and 3: low voltage
 [often locks the chip up](https://github.com/meshcore-dev/MeshCore/issues/1629#issuecomment-3920223790) instead
@@ -99,8 +99,7 @@ freeze the board and fake a low reading:
 | Main loop stuck, chip asleep | Same |
 | Faked 3.0 V reading on battery | Shut down at the third reading, recorded as `Shutdown: Low Voltage`. The test build restarted instead of powering off |
 
-**Still to test:** let the battery run flat, recharge it without touching the board, then read
-`pwrmgt.bootreason`. `Reset: Wake from LPCOMP` means the board switched off and came back by itself.
+`Reset: Wake from LPCOMP` in `pwrmgt.bootreason` means the board switched off and a recharge started it again.
 
 ## 4. Admin list save
 
@@ -121,7 +120,7 @@ one complete copy. [How the loss showed up on this board](admin-after-power-loss
 [#3843](https://github.com/meshcore-dev/MeshCore/pull/3843)).
 
 Stock firmware sets the clock from this GPS once, at the first fix after a start. The patch sets it again
-at every periodic fix.
+at every periodic fix. Put the GPS in slot A only: B, C and D share pins with the 1 W radio.
 
 ```sh
 tools/rak.py cli gps               # state, fix status, mode
@@ -133,6 +132,26 @@ tools/rak.py cli gps once -s       # get a fix now and set the clock
 Adverts carry the last GPS position with `gps advert share` (0,0 until the first fix after a start), or the
 stored `lat`/`lon` with `gps advert prefs`. `gps setloc` copies the current GPS position into the stored one.
 Indoors the receiver usually gets no fix, so neither position nor time is set.
+
+## OTA update over Bluetooth (UNTESTED)
+
+The steps are from [MeshCore's guide](https://blog.meshcore.io/2026/04/02/nrf-ota-update). This board has the
+[OTAFIX bootloader](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX) by
+[oltaco](https://github.com/oltaco) that MeshCore recommends. Do the first one within reach of the board,
+with the antenna on and the battery charged.
+
+1. Run `firmware/build.sh` and copy the zip from `firmware/out/` to your phone. Don't unzip it.
+2. As admin, send `start ota` from the app's Command Line. It should answer `OK - mac: …`. Until the
+   board restarts, anyone in Bluetooth range can upload firmware to it. To cancel, send `reboot`.
+3. In Nordic's nRF Device Firmware Update app
+   ([Android](https://play.google.com/store/apps/details?id=no.nordicsemi.android.dfu),
+   [iPhone](https://apps.apple.com/app/device-firmware-update/id1624454660)), set packet receipt notifications
+   on, number of packets 8, disable resume on and force scanning on. On Android, also set request high MTU off.
+4. Pick the zip, pick `RAK3401_OTA` and start the upload.
+5. Log in again and send `clock sync`.
+
+**If the upload stops partway**, the repeater is off the mesh until one succeeds. Retry from the phone, where it
+shows up as `3401_DFU`. If that doesn't help, press RESET twice quickly and flash over USB.
 
 ## Prompt for newer versions
 

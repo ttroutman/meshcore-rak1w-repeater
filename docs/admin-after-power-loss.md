@@ -40,9 +40,16 @@ Others have found the same problem. These open MeshCore pull requests fix it the
 
 ## Getting admin back
 
-- **Over USB:** re-add each key with `setperm`. [Steps in the README](../README.md#after-a-power-loss).
-- **Without USB:** log in from the app with the admin password instead of a blank one.
-  Forgotten? Set a new one over USB: `tools/rak.py cli password <new>`.
+Over USB:
+
+1. Run `tools/rak.py diagnose` and look for `[BAD]` lines. Don't post its output: it shows admin keys, neighbors and
+   any changed setting, guest password included. It reads the private key too, but never prints or saves it.
+2. Admin list empty: run `tools/rak.py cli setperm <64-hex-pubkey> 3` for each admin key in the oldest backup, wait
+   6 seconds, then check with `tools/rak.py cli get acl`.
+3. Identity changed: run `tools/rak.py cli set prv.key <value from backup>`, then reboot with the antenna attached.
+
+Without USB, log in from the app with the admin password instead of a blank one. If it's forgotten, set a new one over
+USB: `tools/rak.py cli password <new>`.
 
 ## Still open
 
@@ -52,3 +59,15 @@ has not been tested.
 
 After the next real power loss, run `tools/rak.py diagnose` before touching anything. If the ACL is empty
 even with the patch, the cause is something other than an interrupted save.
+
+## This board's settings
+
+The radio settings aren't built into the firmware.
+
+| Part | Setting |
+|---|---|
+| Hardware | RAK3401 core, RAK13302 1 W LoRa, RAK19007 base, RAK12500 GPS |
+| Bootloader | 0.9.2-OTAFIX2.3-BP1.4 |
+| Radio | 910.525 MHz, 62.5 kHz, SF7, CR5, tx 22 (1 W out) |
+| Busy-mesh tuning | `txdelay` 1.5, `direct.txdelay` 1, `rxdelay` 3, `agc.reset.interval` 4, `multi.acks` 1, from [Austin Mesh's table](https://www.austinmesh.org/join/meshcore-setup/) for 10 to 14 neighbors (this board hears 8, on a busy channel) |
+| Public key | `A57EA7EF…9E89E1` |
