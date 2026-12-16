@@ -70,7 +70,9 @@ yet) that keeps it counting while the chip sleeps. Drop this patch once a releas
 
 The chip restarts if the main loop stops for 30 seconds (`WATCHDOG_TIMER_SECONDS` in `platformio.ini`). The
 watchdog keeps running during a USB update. This board's bootloader allows for that, and updating with it
-running was tested.
+running was tested. An [OTA update over Bluetooth](../README.md#ota-update-over-bluetooth-untested) is UNTESTED
+on this board. The bootloader's code handles it the same way, and liamcottle
+[reports testing it](https://github.com/meshcore-dev/MeshCore/pull/4033) with the watchdog running.
 
 ## Does it work?
 

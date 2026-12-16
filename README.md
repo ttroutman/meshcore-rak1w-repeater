@@ -23,9 +23,6 @@ Flashed to this board and tested on 2026-12-16:
 | Watchdog | Worked: frozen on purpose in two ways, the board restarted after 30 seconds both times |
 | Starting by itself after a recharge, and a freeze caused by real low voltage | Not tested yet |
 
-**Li-ion or LiPo batteries only.** LiFePO4, LTO and sodium-ion spend much of their charge below 3.3 V, so the
-board would refuse to start.
-
 ## The watchdog
 
 A watchdog is a timer inside the chip that restarts the board if the firmware stops responding. Low voltage
@@ -51,7 +48,7 @@ uv tool install --python 3.12 platformio     # builds the firmware
 uv tool install adafruit-nrfutil             # flashes it
 ```
 
-Each time, **with the antenna attached**:
+Each time, **with the antenna attached** ([Li-ion or LiPo batteries only](#rules-for-this-board)):
 
 ```sh
 firmware/build.sh
@@ -65,6 +62,31 @@ tools/rak.py clock-set                       # flashing resets the clock
 
 For a newer MeshCore, run `firmware/build.sh repeater-v<version>`. It stops if a patch no longer fits.
 [This prompt](#prompt-for-newer-versions) does the whole upgrade.
+
+## OTA update over Bluetooth (UNTESTED)
+
+**Not tried on this board yet.** The steps are from
+[MeshCore's guide](https://blog.meshcore.io/2026/04/02/nrf-ota-update). This board already has the
+[OTAFIX bootloader](https://github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX) by
+[oltaco](https://github.com/oltaco) that MeshCore recommends for it.
+
+Your phone has to be within Bluetooth range of the repeater. Do the first update while you can still reach the
+board, with the antenna on and the battery charged.
+
+1. Run `firmware/build.sh` and copy the zip from `firmware/out/` to your phone. Don't unzip it.
+2. In the MeshCore app, log in to the repeater as admin, open the Command Line and send `start ota`. It should
+   answer `OK - mac: …`. From then until the board restarts, anyone in Bluetooth range can upload firmware to
+   it. Changed your mind? Send `reboot`.
+3. In Nordic's nRF Device Firmware Update app
+   ([Android](https://play.google.com/store/apps/details?id=no.nordicsemi.android.dfu),
+   [iPhone](https://apps.apple.com/app/device-firmware-update/id1624454660)), set packet receipt notifications
+   on, number of packets 8, disable resume on and force scanning on. On Android, also set request high MTU off.
+4. Pick the zip, pick `RAK3401_OTA`, and start the upload. It takes a few minutes.
+5. Log in again and send `clock sync`. Updating resets the clock.
+
+**If the upload stops partway**, the repeater is off the mesh until one succeeds, because the new firmware
+overwrites the old one as it arrives. It shows up as `3401_DFU`, so retry from the phone. If that doesn't help,
+press RESET twice quickly and flash over USB.
 
 ## Everyday commands
 
@@ -87,6 +109,8 @@ tools/rak.py monitor         # timestamped serial log into logs/
 ## Rules for this board
 
 - **Antenna on before power, reboot or flashing.** Every start sends a 1 W advert.
+- **Li-ion or LiPo batteries only.** MeshCore leaves the startup check switched off, because its fixed 3.3 V
+  cutoff stops LiFePO4 and similar batteries from starting. Our patch switches it on.
 - **Board missing from `tools/rak.py ports`?** Unplug the battery. A discharged one blocks USB.
 - **GPS goes in slot A only.** B, C and D share pins with the 1 W radio.
 - **`backups/` holds the node's private key.** Never commit or share it.
