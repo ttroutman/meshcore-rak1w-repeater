@@ -53,6 +53,13 @@ SNAPSHOT_CMDS = [
 CRITICAL = ["get public.key", "get radio", "get acl", "get name", "get repeat", "region"]
 # Expected to differ between runs; not reported as drift.
 VOLATILE = {"gps", "sensor list"}
+# Error flags in `stats-core` (ERR_EVENT_* in MeshCore's src/Dispatcher.h).
+ERROR_FLAGS = {
+    1: ("BAD", "ran out of packet memory"),
+    2: ("INFO", "the channel looked busy for over 4 s, so it transmitted anyway (fine while packets keep arriving)"),
+    4: ("BAD", "the radio was out of receive mode for over 8 s"),
+    256: ("WARN", "an admin command arrived garbled"),
+}
 
 
 def usb_ports() -> list:
@@ -295,8 +302,10 @@ def cmd_diagnose(args) -> None:
 
     # 3. radio / power
     core_j, pk_j = js(core), js(packets)
-    if core_j.get("errors"):
-        findings.append(("BAD", f"core error flags = {core_j['errors']} (radio/driver fault)"))
+    for bit in (1 << n for n in range(16)):
+        if core_j.get("errors", 0) & bit:
+            sev, text = ERROR_FLAGS.get(bit, ("BAD", "not known to this tool"))
+            findings.append((sev, f"error flag {bit}: {text}"))
     mv = core_j.get("battery_mv")
     if mv is not None:
         sev = "BAD" if mv < 3400 else "WARN" if mv < 3600 else "OK"
