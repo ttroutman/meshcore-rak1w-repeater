@@ -56,7 +56,8 @@ identity.
 
 More: [Bluetooth update](docs/firmware-patch.md#ota-update-over-bluetooth-untested),
 [newer MeshCore versions](docs/firmware-patch.md#prompt-for-newer-versions),
-[recovery after a power loss](docs/admin-after-power-loss.md), [how each patch works](docs/firmware-patch.md).
+[recovery after a power loss](docs/admin-after-power-loss.md),
+[packets re-sent hours late](docs/late-resends/README.md), [how each patch works](docs/firmware-patch.md).
 `tools/rak.py --help` lists the rest.
 
 ## Credits

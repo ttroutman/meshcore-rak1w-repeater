@@ -59,6 +59,9 @@ ERROR_FLAGS = {
     2: ("INFO", "the channel looked busy for over 4 s, so it transmitted anyway (fine while packets keep arriving)"),
     4: ("BAD", "the radio was out of receive mode for over 8 s"),
     256: ("WARN", "an admin command arrived garbled"),
+    4096: ("INFO", "the radio gave an impossible airtime estimate and the firmware replaced it "
+                   "(`stats-radio` counts them as airtime_errs)"),
+    8192: ("WARN", "a received packet was scheduled to be repeated more than 60 s later, and was sent at 60 s instead"),
 }
 
 

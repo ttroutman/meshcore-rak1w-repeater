@@ -1,12 +1,13 @@
 # The firmware patches
 
-Three patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) v1.19.0:
+Four patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) v1.19.0:
 
 | File in `firmware/patches/` | What it does |
 |---|---|
 | `0001-rak3401-power-mgmt-atomic-acl-gps-resync.patch` | [Battery check at startup](#1-battery-check-at-startup), [admin list save](#4-admin-list-save), [GPS clock](#5-gps-clock) |
 | `0002-watchdog.patch` | [Watchdog](#3-watchdog) |
 | `0003-low-battery-shutoff.patch` | [Shutoff while running](#2-shutoff-while-running) |
+| `0004-late-resend-limits.patch` | [Limits on late re-sends](#6-limits-on-late-re-sends) |
 
 ## 1. Battery check at startup
 
@@ -133,6 +134,68 @@ Adverts carry the last GPS position with `gps advert share` (0,0 until the first
 stored `lat`/`lon` with `gps advert prefs`. `gps setloc` copies the current GPS position into the stored one.
 Indoors the receiver usually gets no fix, so neither position nor time is set.
 
+## 6. Limits on late re-sends
+
+The investigation, the bench tests (`firmware/tests/run.sh`) and how to watch for late re-sends are in
+[late-resends/](late-resends/README.md).
+
+**Source:** written for this repo. The fault is MeshCore issue
+[#3562](https://github.com/meshcore-dev/MeshCore/issues/3562): a repeater holds one packet for hours, then sends
+it after its neighbours have forgotten it, so the packet crosses the mesh a second time. The cause guarded
+against is a RadioLib bug ([#1961](https://github.com/jgromes/RadioLib/issues/1961)), fixed in commit
+[9e1a4fb](https://github.com/jgromes/RadioLib/commit/9e1a4fbdd0) but in no RadioLib release yet. MeshCore
+v1.19.0 uses RadioLib 7.8.1, which has the bug. Drop this patch once a MeshCore release uses a RadioLib with
+the fix and limits the delay itself.
+
+Before it repeats a packet, the firmware waits a random time of up to 5 × the packet's airtime × `txdelay`.
+RadioLib supplies the airtime, and asks the radio chip for its packet type each time. When the chip does not
+answer, RadioLib 7.8.1 returns an error code as the airtime: 71.6 minutes. The wait then comes out anywhere up
+to 4 hours 40 minutes, the most the firmware's delay field can hold.
+
+This board re-sent two packets hours late: 254 minutes on 2026-12-18 and 173 minutes on 2026-12-19. That a
+bad airtime caused them is not proven on the board. Flag 4096 shows whether bad estimates happen here.
+
+The patch adds two limits. Each raises an error flag in `stats-core` when it acts:
+
+| Limit | Build setting | Flag |
+|---|---|---|
+| An airtime estimate of 0 or above 10 minutes is replaced by the last good one | `MAX_EST_AIRTIME_MILLIS`, `600000` | 4096 |
+| A received packet waits at most 60 seconds before it is repeated | `MAX_TX_DELAY_MILLIS`, `60000` | 8192 |
+
+`stats-radio` counts the replaced estimates as `airtime_errs`, and `clear stats` resets the flags and the count.
+At this board's radio settings the longest normal wait is 6.4 seconds, so flag 8192 should never appear. If it
+does, something other than the airtime estimate produced the delay.
+
+```sh
+tools/rak.py cli stats-core      # "errors" includes 4096 once a bad estimate has been replaced
+tools/rak.py cli stats-radio     # "airtime_errs" is how many
+```
+
+**A lead on why the chip would not answer, UNTESTED on hardware.** With `agc.reset.interval 4`, the firmware
+puts the radio chip to sleep and wakes it again whenever 4 seconds pass without a transmission. If a wake-up is
+missed, the chip stays asleep until the firmware next starts the receiver, a moment later in the same pass of
+its main loop. One thing happens in between: a packet that has waited out its `rxdelay` is processed, and gets
+the 71.6-minute airtime. On the bench this sequence reproduced the fault, and with `rxdelay 0` it did not.
+Nothing has shown that the chip misses wake-ups. RadioLib waits 1 ms between the sleep command and the wake-up,
+and on this board that wait ends at the next tick of a 1024 Hz timer, so it can be far shorter.
+
+Tested on a Mac on 2026-12-20. The test programs were built around the patched
+`Dispatcher.cpp` and `RadioLibWrappers.cpp`, with stand-ins for the radio chip and the clock:
+
+| Test | Stock code | With the patch |
+|---|---|---|
+| One bad airtime estimate, `txdelay` 1.5 | Packet held 136 minutes on average, 279 at most | Held 6.4 seconds at most, flag 4096, counted |
+| Chip misses a wake-up while a packet waits out its `rxdelay` | Packet held 135 minutes on average, 279 at most. Later packets on time | Sent within 10 seconds, flag 4096, counted |
+| The same with `rxdelay 0` | Not held | Not held, no flag |
+| Waits of 173, 254 and 279.6 minutes handed to the dispatcher | Sent after that long | Sent after 60 seconds, flag 8192 |
+| Waits of 60 seconds or less | On time | On time, no flag |
+| Replacement estimate against the real airtime, 140 radio settings | | Never shorter |
+| Firmware build for `RAK_3401_repeater` with all four patches | | Compiles: 442,564 bytes of flash, 208 more than the 2026-12-16 build |
+
+Flashed to the board over USB on 2026-12-20. It started normally, kept its settings and admins, repeats packets,
+and `stats-radio` shows `airtime_errs: 0`. The limits themselves are UNTESTED on the board: nothing has shown yet
+that a bad estimate happens there, or that the flags appear.
+
 ## OTA update over Bluetooth (UNTESTED)
 
 The steps are from [MeshCore's guide](https://blog.meshcore.io/2026/04/02/nrf-ota-update). This board has the
@@ -176,6 +239,9 @@ README.md, docs/firmware-patch.md and docs/batteries.md first.
      30 seconds.
    - The admin list survives a power cut during a save.
    - The clock is set at every periodic GPS fix.
+   - No received packet is repeated hours late: an airtime estimate of 0 or above 10 minutes is replaced by
+     the last good one (error flag 4096, counted as airtime_errs in stats-radio), and a received packet waits
+     at most 60 seconds before it is repeated (flag 8192). See MeshCore issue 3562 and RadioLib issue 1961.
 
 3. Look for newer power management work in MeshCore's releases and pull requests. List what would help this
    board, with your recommendation, and ask me before adding any of it.

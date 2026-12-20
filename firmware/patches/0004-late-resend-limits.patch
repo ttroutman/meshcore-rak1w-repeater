@@ -1,0 +1,180 @@
+Late re-sends: never hold a received packet for hours and then send it.
+
+MeshCore asks RadioLib how long a packet takes to send, and waits a random part of that before repeating a
+packet it has received. RadioLib 7.8.1 reads the packet type from the radio chip on every such call. When
+that read fails it returns an error code as the duration: 71.6 minutes instead of under a second
+(https://github.com/jgromes/RadioLib/issues/1961, fixed by RadioLib commit 9e1a4fb, not in a release yet).
+The repeater then holds that one packet for up to 4 hours 40 minutes and sends it after its neighbours have
+forgotten it, so it crosses the mesh a second time (https://github.com/meshcore-dev/MeshCore/issues/3562).
+
+Written for this repo. Two limits, each with an error flag in stats-core:
+- An airtime estimate of 0 or of more than 10 minutes is replaced by the last good one. Flag 4096, and
+  stats-radio counts them as airtime_errs.
+- A received packet waits at most 60 seconds before it is repeated. Flag 8192.
+Drop this patch once a MeshCore release uses a RadioLib with the fix and limits the delay itself.
+
+diff --git a/src/Dispatcher.cpp b/src/Dispatcher.cpp
+index c0610b7..9242911 100644
+--- a/src/Dispatcher.cpp
++++ b/src/Dispatcher.cpp
+@@ -9,6 +9,9 @@
+ namespace mesh {
+ 
+ #define MAX_RX_DELAY_MILLIS        32000  // 32 seconds
++#ifndef MAX_TX_DELAY_MILLIS
++  #define MAX_TX_DELAY_MILLIS      60000  // 60 seconds: the longest a received packet may wait to be retransmitted
++#endif
+ #define MIN_TX_BUDGET_RESERVE_MS   100    // min budget (ms) required before allowing next TX
+ #define MIN_TX_BUDGET_AIRTIME_DIV  2      // require at least 1/N of estimated airtime as budget before TX
+ 
+@@ -70,6 +73,9 @@ void Dispatcher::loop() {
+     next_floor_calib_time = futureMillis(NOISE_FLOOR_CALIB_INTERVAL);
+   }
+   _radio->loop();
++  if (_radio->getNumAirtimeErrors() > 0) {
++    _err_flags |= ERR_EVENT_BAD_AIRTIME;
++  }
+ 
+   // check for radio 'stuck' in mode other than Rx
+   bool is_recv = _radio->isInRecvMode();
+@@ -267,6 +273,11 @@ void Dispatcher::processRecvPacket(Packet* pkt) {
+   } else {   // ACTION_RETRANSMIT*
+     uint8_t priority = (action >> 24) - 1;
+     uint32_t _delay = action & 0xFFFFFF;
++    if (_delay > MAX_TX_DELAY_MILLIS) {
++      // a packet sent after the neighbours have forgotten it looks new to them, and floods the mesh a second time
++      _delay = MAX_TX_DELAY_MILLIS;
++      _err_flags |= ERR_EVENT_TX_DELAY_CAPPED;
++    }
+ 
+     _mgr->queueOutbound(pkt, priority, futureMillis(_delay));
+   }
+diff --git a/src/Dispatcher.h b/src/Dispatcher.h
+index 5ca533f..e65f4b5 100644
+--- a/src/Dispatcher.h
++++ b/src/Dispatcher.h
+@@ -36,6 +36,11 @@ public:
+   */
+   virtual uint32_t getEstAirtimeFor(int len_bytes) = 0;
+ 
++  /**
++   * \returns  how many airtime estimates were unusable and had to be replaced.
++  */
++  virtual uint32_t getNumAirtimeErrors() const { return 0; }
++
+   virtual float packetScore(float snr, int packet_len) = 0;
+ 
+   /**
+@@ -112,6 +117,8 @@ typedef uint32_t  DispatcherAction;
+ #define ERR_EVENT_STARTRX_TIMEOUT   (1 << 2)
+ #define ERR_EVENT_WATCHDOG_RESET    (1 << 3)
+ #define ERR_EVENT_DIAG1             (1 << 8)    // role-specific error flag
++#define ERR_EVENT_BAD_AIRTIME       (1 << 12)   // an airtime estimate was unusable, and was replaced
++#define ERR_EVENT_TX_DELAY_CAPPED   (1 << 13)   // a retransmit was scheduled too far ahead, and was brought forward
+ 
+ /**
+  * \brief  The low-level task that manages detecting incoming Packets, and the queueing
+diff --git a/src/helpers/StatsFormatHelper.h b/src/helpers/StatsFormatHelper.h
+index bf61913..6cae04e 100644
+--- a/src/helpers/StatsFormatHelper.h
++++ b/src/helpers/StatsFormatHelper.h
+@@ -25,12 +25,13 @@ public:
+                               uint32_t total_air_time_ms,
+                               uint32_t total_rx_air_time_ms) {
+     sprintf(reply, 
+-      "{\"noise_floor\":%d,\"last_rssi\":%d,\"last_snr\":%.2f,\"tx_air_secs\":%u,\"rx_air_secs\":%u}",
++      "{\"noise_floor\":%d,\"last_rssi\":%d,\"last_snr\":%.2f,\"tx_air_secs\":%u,\"rx_air_secs\":%u,\"airtime_errs\":%u}",
+       (int16_t)radio->getNoiseFloor(),
+       (int16_t)driver.getLastRSSI(),
+       driver.getLastSNR(),
+       total_air_time_ms / 1000,
+-      total_rx_air_time_ms / 1000
++      total_rx_air_time_ms / 1000,
++      radio->getNumAirtimeErrors()
+     );
+   }
+ 
+diff --git a/src/helpers/radiolib/RadioLibWrappers.cpp b/src/helpers/radiolib/RadioLibWrappers.cpp
+index 0faeeba..4d73e10 100644
+--- a/src/helpers/radiolib/RadioLibWrappers.cpp
++++ b/src/helpers/radiolib/RadioLibWrappers.cpp
+@@ -162,8 +162,38 @@ int RadioLibWrapper::recvRaw(uint8_t* bytes, int sz) {
+   return len;
+ }
+ 
++#ifndef MAX_EST_AIRTIME_MILLIS
++  #define MAX_EST_AIRTIME_MILLIS      600000   // 10 minutes: longer than any LoRa packet takes, at any setting
++#endif
++#ifndef DEFAULT_EST_AIRTIME_MILLIS
++  #define DEFAULT_EST_AIRTIME_MILLIS  10000    // only used if an estimate fails before one has succeeded
++#endif
++
+ uint32_t RadioLibWrapper::getEstAirtimeFor(int len_bytes) {
+-  return _radio->getTimeOnAir(len_bytes) / 1000;
++  uint32_t est = _radio->getTimeOnAir(len_bytes) / 1000;
++  if (est > 0 && est <= MAX_EST_AIRTIME_MILLIS) {
++    if (len_bytes >= _longest_est_len) {   // keep the newest estimate for the longest packet asked about
++      _longest_est_len = len_bytes;
++      _longest_est = est;
++    }
++    return est;
++  }
++
++  // Not a real airtime. RadioLib reads the packet type from the radio chip on every call, and when that
++  // read fails it returns an error code as the duration: -20 becomes 71.6 minutes, and versions with the
++  // fix return 0 (RadioLib issue 1961). The retransmit delay is drawn from this number, so one bad
++  // answer would hold a packet for hours. Answer from the last good estimate instead. The answer must
++  // never be shorter than the real airtime, because the send timeout is set from it.
++  n_airtime_errors++;
++  if (_longest_est_len <= 0) {
++    return DEFAULT_EST_AIRTIME_MILLIS;
++  }
++  if (len_bytes <= _longest_est_len) {
++    return _longest_est;   // a shorter packet never takes longer
++  }
++  // a longer packet than any estimated so far: scale up, and add an eighth because airtime grows in steps
++  uint32_t scaled = (_longest_est + 1) * (uint32_t)len_bytes / (uint32_t)_longest_est_len;
++  return scaled + scaled / 8 + 1;
+ }
+ 
+ bool RadioLibWrapper::startSendRaw(const uint8_t* bytes, int len) {
+diff --git a/src/helpers/radiolib/RadioLibWrappers.h b/src/helpers/radiolib/RadioLibWrappers.h
+index 02ce834..adbada9 100644
+--- a/src/helpers/radiolib/RadioLibWrappers.h
++++ b/src/helpers/radiolib/RadioLibWrappers.h
+@@ -16,6 +16,9 @@ protected:
+   PhysicalLayer* _radio;
+   mesh::MainBoard* _board;
+   uint32_t n_recv, n_sent, n_recv_errors;
++  uint32_t n_airtime_errors;
++  uint32_t _longest_est;   // newest good airtime estimate (millis) for the longest packet asked about...
++  int _longest_est_len;    // ...and the length of that packet
+   int16_t _noise_floor, _threshold;
+   bool _cad_enabled;
+   uint16_t _num_floor_samples;
+@@ -33,12 +36,16 @@ public:
+   RadioLibWrapper(PhysicalLayer& radio, mesh::MainBoard& board)
+     : _radio(&radio), _board(&board), _preamble_sf(0) {
+     n_recv = n_sent = n_recv_errors = 0;
++    n_airtime_errors = 0;
++    _longest_est = 0;
++    _longest_est_len = 0;
+   }
+ 
+   void begin() override;
+   virtual void powerOff() { _radio->sleep(); }
+   int recvRaw(uint8_t* bytes, int sz) override;
+   uint32_t getEstAirtimeFor(int len_bytes) override;
++  uint32_t getNumAirtimeErrors() const override { return n_airtime_errors; }
+   bool startSendRaw(const uint8_t* bytes, int len) override;
+   bool isSendComplete() override;
+   void onSendFinished() override;
+@@ -72,7 +79,7 @@ public:
+   uint32_t getPacketsRecv() const { return n_recv; }
+   uint32_t getPacketsRecvErrors() const { return n_recv_errors; }
+   uint32_t getPacketsSent() const { return n_sent; }
+-  void resetStats() { n_recv = n_sent = n_recv_errors = 0; }
++  void resetStats() { n_recv = n_sent = n_recv_errors = n_airtime_errors = 0; }
+ 
+   virtual float getLastRSSI() const override;
+   virtual float getLastSNR() const override;
