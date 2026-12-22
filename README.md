@@ -5,8 +5,8 @@ gets stuck restarting. Each start sends a 1 W advert, which pulls the battery do
 also freeze until someone presses RESET, or lose its admins.
 
 **Fix:** this build of MeshCore v1.19.0 switches the board off below 3.3 V at startup and below 3.2 V while running. It
-starts again once the battery has recharged or USB is plugged in. A watchdog restarts a frozen chip after 30 seconds.
-The cost is about the last 6% of each charge.
+starts again once the battery recharges or USB is plugged in. A watchdog restarts a frozen chip after 30 seconds.
+The cost: about the last 6% of each charge.
 
 **For:** a RAK3401 and RAK13302 on a RAK19007 base, running as a repeater on
 [one Li-ion or LiPo cell](docs/batteries.md). Not for other boards, LiFePO4, LTO or sodium-ion. If yours is fine once
@@ -18,7 +18,7 @@ Tested on this board ([details](docs/firmware-patch.md#does-it-work)):
 
 | Part | Result |
 |---|---|
-| Startup check | Worked on the real battery: it switched the board off, and plugging in USB started it again |
+| Startup check | Worked on the real battery: it switched the board off, and USB started it again |
 | Restart after a recharge | Worked |
 | Shutoff while running | Reacted correctly to a faked 3.0 V reading, final power-off skipped |
 | Watchdog | Worked: frozen on purpose in two ways, restarted both times |
