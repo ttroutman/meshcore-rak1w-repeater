@@ -11,6 +11,7 @@
     tools/rak.py diagnose              read-only health check, diffed against a baseline backup
     tools/rak.py clock-set             set the repeater clock from this Mac (only moves forward)
     tools/rak.py monitor               log serial output to logs/ with host timestamps
+    tools/rak.py watch                 poll read-only stats every minute, log to logs/, flag held packets
 
 Nothing here reboots the board or makes it transmit, except commands you pass
 to `cli` yourself (reboot, advert, ...). The board sends a 1 W advert on every
@@ -369,6 +370,66 @@ def cmd_monitor(args) -> None:
             ser.close()
 
 
+def cmd_watch(args) -> None:
+    """Poll read-only stats until stopped; log one JSON line per poll and flag signs of a held packet."""
+    LOGS.mkdir(exist_ok=True)
+    out = LOGS / f"watch-{dt.datetime.now():%Y-%m-%d-%H%M%S}.jsonl"
+    print(f"logging to {out}, every {args.every:.0f} s - Ctrl-C to stop", flush=True)
+    prev: dict = {}
+    queued_since = None   # host time the outbound queue was first seen non-empty
+    while True:
+        now = dt.datetime.now().astimezone()
+        rec: dict = {"t": now.isoformat(timespec="seconds")}
+        alerts: list[str] = []
+        try:
+            rep = Repeater(find_port(args.port))
+            try:
+                for key, command in (("core", "stats-core"), ("radio", "stats-radio"), ("packets", "stats-packets")):
+                    reply = rep.cmd(command)
+                    try:
+                        rec[key] = json.loads(reply[0])
+                    except (IndexError, ValueError):
+                        rec[key] = {"raw": reply}
+            finally:
+                rep.close()
+        except (SystemExit, serial.SerialException, OSError) as e:
+            rec["error"] = str(e).splitlines()[0]
+        core, radio = rec.get("core", {}), rec.get("radio", {})
+        if "uptime_secs" in core:
+            if prev.get("uptime_secs") is not None and core["uptime_secs"] < prev["uptime_secs"]:
+                alerts.append(f"RESTARTED (uptime {prev['uptime_secs']} -> {core['uptime_secs']} s): counters start from 0")
+            errs = core.get("errors", 0)
+            for flag, text in ((4096, "flag 4096: a bad airtime estimate was replaced"),
+                               (8192, "flag 8192: a packet was scheduled over 60 s ahead and sent at 60 s")):
+                if errs & flag and not prev.get("errors", 0) & flag:
+                    alerts.append(text)
+            q = core.get("queue_len", 0)
+            if q:
+                queued_since = queued_since or now
+                waited = (now - queued_since).total_seconds()
+                if waited >= args.held:
+                    alerts.append(f"outbound queue not empty for {waited / 60:.1f} min (queue_len {q}): a packet may be held")
+            else:
+                queued_since = None
+            prev.update(uptime_secs=core["uptime_secs"], errors=errs)
+        a = radio.get("airtime_errs")
+        if a is not None:
+            if a > prev.get("airtime_errs", 0):
+                alerts.append(f"airtime_errs rose to {a}")
+            prev["airtime_errs"] = a
+        if "error" in rec and not prev.get("offline"):
+            alerts.append(f"board not reachable: {rec['error']}")
+        prev["offline"] = "error" in rec
+        rec["alerts"] = alerts
+        with out.open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+        line = (f"{now:%H:%M:%S} up {core.get('uptime_secs', '?')} s  errors {core.get('errors', '?')}  "
+                f"queue {core.get('queue_len', '?')}  airtime_errs {radio.get('airtime_errs', '?')}  "
+                f"batt {core.get('battery_mv', '?')} mV")
+        print(line + "".join(f"\n  ALERT {x}" for x in alerts), flush=True)
+        time.sleep(args.every)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--port", help="serial port (default: the attached RAK3401)")
@@ -385,6 +446,10 @@ def main() -> None:
     d.set_defaults(fn=cmd_diagnose)
     sub.add_parser("clock-set").set_defaults(fn=cmd_clock_set)
     sub.add_parser("monitor").set_defaults(fn=cmd_monitor)
+    w = sub.add_parser("watch")
+    w.add_argument("--every", type=float, default=60, help="seconds between polls")
+    w.add_argument("--held", type=float, default=120, help="alert when the outbound queue stays non-empty this long (s)")
+    w.set_defaults(fn=cmd_watch)
     args = p.parse_args()
     args.fn(args)
 
