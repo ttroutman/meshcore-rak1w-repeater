@@ -1,7 +1,7 @@
 #!/bin/sh
-# Bench tests for late re-sends and GPS time, run on the Mac against the real MeshCore source.
+# Bench tests for late re-sends, GPS time and GPS sleep, run on the Mac against the real MeshCore source.
 # Usage: firmware/tests/run.sh [tag]      (default tag: repeater-v1.19.0)
-# Builds "stock" (every patch except 0004 and 0005) and "patched" (all) in a temporary folder.
+# Builds "stock" (every patch except 0004, 0005 and 0006) and "patched" (all) in a temporary folder.
 # Does not touch firmware/MeshCore or firmware/out. Needs clang++ and firmware/build.sh run once for libraries.
 set -eu
 TAG="${1:-repeater-v1.19.0}"
@@ -20,7 +20,7 @@ for v in stock patched; do
   mkdir "$TMP/$v"
   git -C "$SRC" archive "$TAG" | tar -x -C "$TMP/$v"
   for p in "$HERE"/../patches/*.patch; do
-    case "$v:$(basename "$p")" in stock:0004-*|stock:0005-*) continue ;; esac
+    case "$v:$(basename "$p")" in stock:0004-*|stock:0005-*|stock:0006-*) continue ;; esac
     (cd "$TMP/$v" && git apply "$p")
   done
 done

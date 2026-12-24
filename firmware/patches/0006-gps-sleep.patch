@@ -1,0 +1,243 @@
+RAK3401 + RAK12500: put the GPS receiver to sleep between fixes.
+
+The RAK3401 cannot cut the receiver's supply: WB_IO2 also feeds the radio's
+amplifier. stop() now sends UBX-RXM-PMREQ (backup, no time limit, wake on the
+receiver's serial input only) and begin() wakes it with one byte on Serial1.
+The command has no acknowledgement: the driver checks that the receiver's I2C
+address has stopped answering, twice, then every ten minutes, and sends the
+command again if it answers. gps off sleeps it too. The first search after a
+start now obeys gps firstfix and is repeated within the hour until it gives a
+fix. gps diag gains asleep, slept, sleepfail and rewake.
+
+diff --git a/src/helpers/sensors/RakI2cGpsDriver.h b/src/helpers/sensors/RakI2cGpsDriver.h
+index 866eec0..ac91413 100644
+--- a/src/helpers/sensors/RakI2cGpsDriver.h
++++ b/src/helpers/sensors/RakI2cGpsDriver.h
+@@ -15,6 +15,32 @@ class RakI2cGpsDriver : public GpsDriver {
+     uint32_t _lastPoll = 0, _candidate = 0, _candidateAt = 0;
+     uint32_t _frames = 0, _timeouts = 0;
+     uint8_t _satellites = 0;
++#ifdef RAK_3401
++    // The RAK3401 cannot switch the receiver's supply off: the same rail feeds the radio's
++    // amplifier. Between fixes the receiver is sent into its software backup state instead
++    // (UBX-RXM-PMREQ), and a byte on its serial input wakes it again.
++    enum : uint8_t { AWAKE, SLEEP_DUE, ASLEEP, WAKING };
++    static constexpr uint32_t SLEEP_DELAY_MS = 2000;   // a stop followed at once by a start costs nothing
++    static constexpr uint32_t SLEEP_CHECK_MS = 5000;   // it can still answer 2 s after the command
++    static constexpr uint32_t SLEEP_RECHECK_MS = 600000;
++    static constexpr uint32_t REWAKE_MS = 5000;
++    Stream* _wakePort = nullptr;
++    uint8_t _power = AWAKE;
++    uint8_t _sleepChecks = 0, _sleepTries = 0;
++    uint32_t _powerAt = 0;
++    uint32_t _sleeps = 0, _sleepFails = 0, _rewakes = 0;
++
++    void wakePulse() {
++        if (_wakePort != nullptr) _wakePort->write((uint8_t)0xFF);   // a single start bit on the receiver's RXD
++    }
++
++    // An awake receiver acknowledges its I2C address, a sleeping one does not. A poll is no
++    // test: after a pause the reply takes longer than the poll waits.
++    bool answers() {
++        _wire.beginTransmission((uint8_t)0x42);   // the address _gnss.begin() uses
++        return _wire.endTransmission() == 0;
++    }
++#endif
+ 
+     bool probeRak12500(uint8_t powerPin) {
+ #if defined(ETHERNET_ENABLED) && defined(RAK_BOARD)
+@@ -26,6 +52,8 @@ class RakI2cGpsDriver : public GpsDriver {
+         digitalWrite(powerPin, LOW);
+         delay(500);
+         digitalWrite(powerPin, HIGH);
++#else
++        wakePulse();   // a restart can find the receiver still in its backup state
+ #endif
+         delay(500);
+ 
+@@ -71,6 +99,15 @@ public:
+ #endif
+         _candidate = 0;
+         _lastPoll = millis() - 1000UL;
++#ifdef RAK_3401
++        if (_power == SLEEP_DUE) {
++            _power = AWAKE;   // the sleep command was not sent yet
++        } else if (_power != AWAKE) {
++            wakePulse();
++            _power = WAKING;
++            _powerAt = _lastPoll = millis();   // give it a second to start before the first poll
++        }
++#endif
+         _started = true;
+     }
+ 
+@@ -81,6 +118,12 @@ public:
+ #ifndef RAK_3401
+             pinMode(_powerPin, OUTPUT);
+             digitalWrite(_powerPin, LOW);
++#else
++            if (_power == AWAKE || _power == WAKING) {
++                _power = SLEEP_DUE;
++                _sleepTries = 0;
++                _powerAt = millis();
++            }
+ #endif
+         }
+         _started = false;
+@@ -103,6 +146,41 @@ public:
+ 
+     bool isDetected() const { return _detected; }
+ 
++    // Sleep steps of the receiver. Call from loop(), also while the GPS is switched off.
++    void service() {
++#ifdef RAK_3401
++        const uint32_t now = millis();
++        if (_power == SLEEP_DUE && (uint32_t)(now - _powerAt) >= SLEEP_DELAY_MS) {
++            // Backup state without a time limit. Only its serial input ends it: I2C traffic,
++            // to the receiver or to another device on the bus, does not.
++            _gnss.powerOffWithInterrupt(0, VAL_RXM_PMREQ_WAKEUPSOURCE_UARTRX, true, 0);
++            _power = ASLEEP;
++            _sleepChecks = 0;
++            _powerAt = now;
++        } else if (_power == ASLEEP &&
++                   (uint32_t)(now - _powerAt) >= (_sleepChecks < 2 ? SLEEP_CHECK_MS : SLEEP_RECHECK_MS)) {
++            // The command has no acknowledgement: check twice, then every ten minutes.
++            _powerAt = now;
++            if (!answers()) {
++                if (_sleepChecks < 2 && ++_sleepChecks == 2) ++_sleeps;
++            } else {
++                // It did not take the command, or something woke it: ask again, three times at most.
++                ++_sleepFails;
++                _power = ++_sleepTries < 3 ? SLEEP_DUE : AWAKE;
++            }
++        }
++#endif
++    }
++
++#ifdef RAK_3401
++    void setWakePort(Stream* port) { _wakePort = port; }
++    // 0 awake, 1 sleep command sent, 2 the receiver has stopped answering
++    uint8_t asleep() const { return _power != ASLEEP ? 0 : _sleepChecks < 2 ? 1 : 2; }
++    uint32_t sleeps() const { return _sleeps; }
++    uint32_t sleepFails() const { return _sleepFails; }
++    uint32_t rewakes() const { return _rewakes; }
++#endif
++
+     uint32_t frames() const { return _frames; }
+     uint32_t timeouts() const { return _timeouts; }
+     uint8_t satellites() const { return _satellites; }
+@@ -117,8 +195,22 @@ public:
+         if (!_gnss.getPVT(12) || !_gnss.packetUBXNAVPVT ||
+             !_gnss.packetUBXNAVPVT->moduleQueried.moduleQueried1.bits.all) {
+             ++_timeouts;
++#ifdef RAK_3401
++            if (_power == WAKING) {
++                if (answers()) {
++                    _power = AWAKE;
++                } else if ((uint32_t)(now - _powerAt) >= REWAKE_MS) {
++                    wakePulse();   // still asleep: the first byte was missed
++                    ++_rewakes;
++                    _powerAt = now;
++                }
++            }
++#endif
+             return false;
+         }
++#ifdef RAK_3401
++        _power = AWAKE;
++#endif
+         ++_frames;
+         const auto& p = _gnss.packetUBXNAVPVT->data;
+         _satellites = p.numSV;
+diff --git a/src/helpers/sensors/RakLocationProvider.h b/src/helpers/sensors/RakLocationProvider.h
+index a6f62df..dd33179 100644
+--- a/src/helpers/sensors/RakLocationProvider.h
++++ b/src/helpers/sensors/RakLocationProvider.h
+@@ -18,6 +18,9 @@ class RakLocationProvider : public LocationProvider {
+ 
+     uint32_t _syncs = 0, _rejected = 0;
+ 
++    // Until the first fix after a start the clock may be unset: search again within the hour.
++    static constexpr uint32_t FIRST_FIX_RETRY_SECS = 3600;
++
+     void saveRak12500Fix(uint32_t utc) {
+         LastFix fix;
+         fix.latitude = _driver.getLatitude();
+@@ -35,7 +38,11 @@ public:
+     RakLocationProvider(RakI2cGpsDriver& driver, mesh::RTCClock* clock = nullptr,
+                         UART_TYPE& serial = Serial1, RefCountedDigitalPin* serialPower = nullptr)
+         : _driver(driver), _clock(clock), _nmeaDriver(serial, PIN_GPS_TX, PIN_GPS_RX, GPS_RESET, GPS_EN, serialPower),
+-          _nmea(_nmeaDriver, clock) {}
++          _nmea(_nmeaDriver, clock) {
++#ifdef RAK_3401
++        _driver.setWakePort(&serial);   // the receiver's serial input wakes it from its sleep
++#endif
++    }
+ 
+     void syncTime() override {
+         LocationProvider::syncTime();
+@@ -165,6 +172,7 @@ public:
+ 
+     void loop() override {
+         if (_useI2c) {
++            _driver.service();   // lets the receiver sleep, also while the GPS is off
+             if (_gpsOn) {
+                 if (_gpsPeriodSeconds > 0) {
+                     if (!_acquiringPeriodically &&
+@@ -201,13 +209,18 @@ public:
+                     _driver.stop();
+                     _acquiringPeriodically = false;
+                     _nextAcquisition = millis() + _gpsPeriodSeconds * 1000UL;
+-                } else if (_gpsPeriodSeconds > 0 && _acquiringPeriodically && _lastFix.valid &&
+-                           (uint32_t)(millis() - _acquisitionStarted) >=
+-                               GPS_PERIODIC_ACQUISITION_TIMEOUT_MS) {
+-                    fixStatsMiss();
+-                    _driver.stop();
+-                    _acquiringPeriodically = false;
+-                    _nextAcquisition = millis() + _gpsPeriodSeconds * 1000UL;
++                } else if (_gpsPeriodSeconds > 0 && _acquiringPeriodically) {
++                    // The first search after a start has its own limit (`gps firstfix`, 0 = none).
++                    const uint32_t limit = _lastFix.valid ? GPS_PERIODIC_ACQUISITION_TIMEOUT_MS
++                                                          : _nmea.getFirstFixTimeout() * 1000UL;
++                    if (limit > 0 && (uint32_t)(millis() - _acquisitionStarted) >= limit) {
++                        fixStatsMiss();
++                        _driver.stop();
++                        _acquiringPeriodically = false;
++                        const uint32_t wait = !_lastFix.valid && _gpsPeriodSeconds > FIRST_FIX_RETRY_SECS
++                                                  ? FIRST_FIX_RETRY_SECS : _gpsPeriodSeconds;
++                        _nextAcquisition = millis() + wait * 1000UL;
++                    }
+                 }
+             }
+         } else {
+@@ -229,13 +242,13 @@ public:
+         return _gpsPeriodSeconds;
+     }
+ 
+-    // the first-fix limit is only implemented on the serial NMEA path
++    // one stored limit, used by both receivers
+     void setFirstFixTimeout(uint32_t seconds) override {
+         _nmea.setFirstFixTimeout(seconds);
+     }
+ 
+     uint32_t getFirstFixTimeout() const override {
+-        return _useI2c ? 0 : _nmea.getFirstFixTimeout();
++        return _nmea.getFirstFixTimeout();
+     }
+ 
+     void formatDiagnostics(char* out, size_t out_size) override {
+@@ -246,6 +259,14 @@ public:
+                  (unsigned long)_driver.frames(), (unsigned long)_driver.timeouts(),
+                  (unsigned long)_rejected, (unsigned long)_syncs,
+                  (unsigned long)_lastFix.timestamp, (unsigned long)(_clock ? _clock->getCurrentTime() : 0));
++#ifdef RAK_3401
++        const size_t len = strlen(out);
++        if (len < out_size) {
++            snprintf(out + len, out_size - len, " asleep:%u slept:%lu sleepfail:%lu rewake:%lu",
++                     (unsigned)_driver.asleep(), (unsigned long)_driver.sleeps(),
++                     (unsigned long)_driver.sleepFails(), (unsigned long)_driver.rewakes());
++        }
++#endif
+     }
+ 
+     bool isGpsOn() const override {
