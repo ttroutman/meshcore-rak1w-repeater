@@ -1,0 +1,187 @@
+RAK12500: never use cached SparkFun fields to resync the clock.
+
+Require two advancing, valid NAV-PVT reports during each acquisition.
+Keep the last accepted position and let the RTC run on failures. Expose
+fresh reports, I/O failures, UTC rejects and clock writes in gps diag.
+
+diff --git a/src/helpers/sensors/RakI2cGpsDriver.h b/src/helpers/sensors/RakI2cGpsDriver.h
+index e3df634..866eec0 100644
+--- a/src/helpers/sensors/RakI2cGpsDriver.h
++++ b/src/helpers/sensors/RakI2cGpsDriver.h
+@@ -12,7 +12,9 @@ class RakI2cGpsDriver : public GpsDriver {
+     uint8_t _powerPin = 0;
+     bool _detected = false;
+     bool _started = false;
+-    bool _pvtSeen = false;   // a NAV-PVT has been received since boot
++    uint32_t _lastPoll = 0, _candidate = 0, _candidateAt = 0;
++    uint32_t _frames = 0, _timeouts = 0;
++    uint8_t _satellites = 0;
+ 
+     bool probeRak12500(uint8_t powerPin) {
+ #if defined(ETHERNET_ENABLED) && defined(RAK_BOARD)
+@@ -37,6 +39,8 @@ class RakI2cGpsDriver : public GpsDriver {
+             _gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_IMES);
+             _gnss.enableGNSS(true, SFE_UBLOX_GNSS_ID_QZSS);
+             _gnss.setMeasurementRate(1000);
++            // Permit a second I2C check inside the short per-poll timeout.
++            _gnss.setI2CpollingWait(1);
+             _gnss.saveConfigSelective(VAL_CFG_SUBSEC_IOPORT);
+             _powerPin = powerPin;
+             return true;
+@@ -65,6 +69,8 @@ public:
+         pinMode(_powerPin, OUTPUT);
+         digitalWrite(_powerPin, HIGH);
+ #endif
++        _candidate = 0;
++        _lastPoll = millis() - 1000UL;
+         _started = true;
+     }
+ 
+@@ -97,24 +103,51 @@ public:
+ 
+     bool isDetected() const { return _detected; }
+ 
+-    bool hasFix() {
+-        if (!_started) return false;
+-        // The library allocates its NAV-PVT record without clearing it: until the first reply has
+-        // arrived, the fix flag and every other field are whatever was on the heap.
+-        if (!_pvtSeen) {
+-            if (!_gnss.getPVT(8)) return false;
+-            _pvtSeen = true;
++    uint32_t frames() const { return _frames; }
++    uint32_t timeouts() const { return _timeouts; }
++    uint8_t satellites() const { return _satellites; }
++
++    // Only the provider loop consumes a sample. SparkFun's field getters can
++    // return the preceding record even after a failed poll.
++    bool pollFix(uint32_t& utc) {
++        const uint32_t now = millis();
++        if (!_started || (uint32_t)(now - _lastPoll) < 1000) return false;
++        _lastPoll = now;
++        _gnss.flushPVT();
++        if (!_gnss.getPVT(12) || !_gnss.packetUBXNAVPVT ||
++            !_gnss.packetUBXNAVPVT->moduleQueried.moduleQueried1.bits.all) {
++            ++_timeouts;
++            return false;
+         }
+-        return _gnss.getGnssFixOk(8);
+-    }
+-    long getLatitude() { return _gnss.getLatitude(2) / 10; }
+-    long getLongitude() { return _gnss.getLongitude(2) / 10; }
+-    long getAltitude() { return _gnss.getAltitude(2); }
+-    long getSatellites() { return _gnss.getSIV(2); }
+-    // Not getUnixEpoch(): it indexes its day tables with the module's year and month unchecked.
+-    // 0 (no time; RakLocationProvider then leaves the clock alone) for a date or time out of range.
+-    long getTimestamp() {
+-        return GpsGuard::epochFromFields(_gnss.getYear(2), _gnss.getMonth(2), _gnss.getDay(2),
+-                                         _gnss.getHour(2), _gnss.getMinute(2), _gnss.getSecond(2));
++        ++_frames;
++        const auto& p = _gnss.packetUBXNAVPVT->data;
++        _satellites = p.numSV;
++        if (!p.flags.bits.gnssFixOK || p.fixType < 2 || p.fixType > 4 ||
++            !p.valid.bits.validDate || !p.valid.bits.validTime || !p.valid.bits.fullyResolved ||
++            p.lat < -900000000L || p.lat > 900000000L ||
++            p.lon < -1800000000L || p.lon > 1800000000L) {
++            _candidate = 0;
++            return false;
++        }
++        utc = GpsGuard::epochFromFields(p.year, p.month, p.day, p.hour, p.min, p.sec);
++        if (utc < GpsGuard::minEpoch()) {
++            _candidate = 0;
++            return false;
++        }
++
++        // A reply left in the receiver after the previous poll can be old.
++        // Check that GPS seconds advance with millis() across two reports.
++        const uint32_t elapsed = now - _candidateAt;
++        const uint32_t step = utc - _candidate;
++        const bool advancing = _candidate && elapsed <= 4000 && step >= 1 && step <= 5 &&
++            step * 1000 <= elapsed + 1200 && elapsed <= step * 1000 + 1200;
++        _candidate = utc;
++        _candidateAt = now;
++        return advancing;
+     }
++
++    // Called immediately after pollFix, before any further I2C transaction.
++    long getLatitude() const { return _gnss.packetUBXNAVPVT->data.lat / 10; }
++    long getLongitude() const { return _gnss.packetUBXNAVPVT->data.lon / 10; }
++    long getAltitude() const { return _gnss.packetUBXNAVPVT->data.height; }
+ };
+diff --git a/src/helpers/sensors/RakLocationProvider.h b/src/helpers/sensors/RakLocationProvider.h
+index 1d23192..a6f62df 100644
+--- a/src/helpers/sensors/RakLocationProvider.h
++++ b/src/helpers/sensors/RakLocationProvider.h
+@@ -16,13 +16,15 @@ class RakLocationProvider : public LocationProvider {
+     unsigned long _acquisitionStarted = 0;
+     bool _acquiringPeriodically = false;
+ 
+-    void saveRak12500Fix() {
++    uint32_t _syncs = 0, _rejected = 0;
++
++    void saveRak12500Fix(uint32_t utc) {
+         LastFix fix;
+         fix.latitude = _driver.getLatitude();
+         fix.longitude = _driver.getLongitude();
+         fix.altitude = _driver.getAltitude();
+-        fix.satellites = _driver.getSatellites();
+-        fix.timestamp = _driver.getTimestamp();
++        fix.satellites = _driver.satellites();
++        fix.timestamp = utc;
+         fix.acquiredAt = millis();
+         fix.valid = true;
+         _lastFix = fix;
+@@ -57,7 +59,9 @@ public:
+     }
+ 
+     bool isValid() override {
+-        return _useI2c ? _driver.hasFix() : _nmea.isValid();
++        if (!_useI2c) return _nmea.isValid();
++        return _driver.isActive() && _lastFix.valid &&
++               (uint32_t)(millis() - _lastFix.acquiredAt) < 2500;
+     }
+ 
+     FixStats getFixStats() const override {
+@@ -172,15 +176,23 @@ public:
+                     }
+                 }
+ 
+-                const bool hasCurrentFix = _driver.hasFix();
++                uint32_t utc = 0;
++                bool hasCurrentFix = _driver.pollFix(utc);
++                if (hasCurrentFix && ((_lastFix.valid && utc <= (uint32_t)_lastFix.timestamp) ||
++                        (_clock && utc + 5 < _clock->getCurrentTime()))) {
++                    // Ignore a replay even if two old reports arrived in order.
++                    ++_rejected;
++                    hasCurrentFix = false;
++                }
+                 if (hasCurrentFix) {
+                     // first fix since the start
+                     if (!_lastFix.valid || (long)(_lastFix.acquiredAt - _acquisitionStarted) < 0) {
+                         fixStatsFix((uint32_t)(millis() - _acquisitionStarted));
+                     }
+-                    saveRak12500Fix();
+-                    if (_time_sync_needed && _clock != nullptr && _lastFix.timestamp > 0) {
+-                        _clock->setCurrentTime(_lastFix.timestamp);
++                    saveRak12500Fix(utc);
++                    if (_time_sync_needed && _clock != nullptr) {
++                        _clock->setCurrentTime(utc);
++                        ++_syncs;
+                         _time_sync_needed = false;
+                     }
+                 }
+@@ -227,8 +239,13 @@ public:
+     }
+ 
+     void formatDiagnostics(char* out, size_t out_size) override {
+-        if (_useI2c) LocationProvider::formatDiagnostics(out, out_size);
+-        else _nmea.formatDiagnostics(out, out_size);
++        if (!_useI2c) return _nmea.formatDiagnostics(out, out_size);
++        snprintf(out, out_size,
++                 "en:%u sat:%u fix:%u pvt:%lu timeout:%lu rejected:%lu sync:%lu utc:%lu rtc:%lu",
++                 isActive() ? 1U : 0U, (unsigned)_driver.satellites(), isValid() ? 1U : 0U,
++                 (unsigned long)_driver.frames(), (unsigned long)_driver.timeouts(),
++                 (unsigned long)_rejected, (unsigned long)_syncs,
++                 (unsigned long)_lastFix.timestamp, (unsigned long)(_clock ? _clock->getCurrentTime() : 0));
+     }
+ 
+     bool isGpsOn() const override {

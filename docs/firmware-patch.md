@@ -1,6 +1,6 @@
 # The firmware patches
 
-Four patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) v1.19.0:
+Five patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) v1.19.0:
 
 | File in `firmware/patches/` | What it does |
 |---|---|
@@ -8,6 +8,7 @@ Four patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) 
 | `0002-watchdog.patch` | [Watchdog](#3-watchdog) |
 | `0003-low-battery-shutoff.patch` | [Shutoff while running](#2-shutoff-while-running) |
 | `0004-late-resend-limits.patch` | [Limits on late re-sends](#6-limits-on-late-re-sends) |
+| `0005-fresh-gps-time.patch` | [Reject cached GPS time](#5-gps-clock) |
 
 ## 1. Battery check at startup
 
@@ -116,23 +117,52 @@ one complete copy. [How the loss showed up on this board](admin-after-power-loss
 
 ## 5. GPS clock
 
-**Source:** one line added to the RAK12500 GPS code by [fdlamotte](https://github.com/fdlamotte)
+Patch 0001 adds one line to the RAK12500 GPS code by [fdlamotte](https://github.com/fdlamotte)
 ([#3753](https://github.com/meshcore-dev/MeshCore/pull/3753),
 [#3843](https://github.com/meshcore-dev/MeshCore/pull/3843)).
 
-Stock firmware sets the clock from this GPS once, at the first fix after a start. The patch sets it again
-at every periodic fix. Put the GPS in slot A only: B, C and D share pins with the 1 W radio.
+Stock firmware sets the clock once at the first fix after startup. Patch 0001 requests a new sync
+at each periodic acquisition. Put the GPS in slot A only. B, C and D share pins with the 1 W radio.
+
+On December 20–21, 2026, adverts sent 24 hours apart carried almost the same time. The SparkFun
+u-blox library (2.2.29) can return cached fields when a navigation poll times out. With 30-minute
+syncs, repeatedly accepting the original fix makes a four-hour advert repeat the same timestamp.
+The bench test reproduced this failure. The station archive alone cannot show which I²C reads failed.
+
+[Patch 0005](../firmware/patches/0005-fresh-gps-time.patch) polls once a second during acquisition.
+It reads position and time from the same fresh NAV-PVT report and requires two valid reports whose
+UTC seconds advance with elapsed time. It rejects a repeated or older fix and GPS time more than
+five seconds behind the running clock. An invalid sample leaves the clock and last good position alone.
+If the clock is already far ahead, this safeguard prevents automatic backward correction.
 
 ```sh
 tools/rak.py cli gps               # state, fix status, mode
-tools/rak.py cli gps fix           # last fix and its age
-tools/rak.py cli gps period 6h     # time between fixes (0 = continuous)
-tools/rak.py cli gps once -s       # get a fix now and set the clock
+tools/rak.py cli gps diag          # GPS reports, accepted sync count and UTC seconds
+tools/rak.py cli gps fix_stats     # time to fix, consecutive successes or misses
+tools/rak.py watch --gps           # log syncs and clock skew every minute until Ctrl-C
+tools/rak.py cli clock             # UTC to the minute
+tools/rak.py clock-set             # move the clock forward from the Mac if necessary
 ```
 
 Adverts carry the last GPS position with `gps advert share` (0,0 until the first fix after a start), or the
 stored `lat`/`lon` with `gps advert prefs`. `gps setloc` copies the current GPS position into the stored one.
-Indoors the receiver usually gets no fix, so neither position nor time is set.
+The I²C RAK12500 searches until its first fix. Later periodic searches time out after five minutes.
+It does not support one-shot acquisition. A cold boot can send an advert with the default date
+before GPS acquires a fix. Use a clear sky view for the receiver.
+
+To check two cycles, record `gps diag` after the first fix and again after each configured period plus
+acquisition time. Each successful periodic sync increments `sync` and advances `utc` (last accepted fix).
+Compare `rtc` with `date +%s` on the Mac. While waiting between fixes, `en:0 fix:0` is normal.
+An increasing `pvt` count means the receiver is replying, even without a fix. `timeout` counts failed
+polls and `rejected` counts advancing samples rejected by the clock or last-fix check.
+
+`firmware/tests/run.sh` tests the real driver and provider with simulated replies. It reproduces the old
+rollback and checks failed polls, invalid dates, frozen time, recovery, two periodic syncs and a
+four-hour outage. The RAK3401 build with patches 0001–0005 used 442,036 bytes of flash on 2026-12-22.
+
+On the board that day, `gps diag` showed 16 syncs with the 30-minute interval and the clock within
+one second of the Mac after eight hours. With CPU power saving enabled, a requested acquisition
+used nine satellites and advanced the sync count to 17. There were no rejected timestamps.
 
 ## 6. Limits on late re-sends
 
@@ -193,8 +223,8 @@ Tested on a Mac on 2026-12-20. The test programs were built around the patched
 | Firmware build for `RAK_3401_repeater` with all four patches | | Compiles: 442,564 bytes of flash, 208 more than the 2026-12-16 build |
 
 Flashed to the board over USB on 2026-12-20. It started normally, kept its settings and admins, repeats packets,
-and `stats-radio` shows `airtime_errs: 0`. The limits themselves are UNTESTED on the board: nothing has shown yet
-that a bad estimate happens there, or that the flags appear.
+and `stats-radio` initially showed `airtime_errs: 0`. On 2026-12-22 the board reported one replaced
+airtime estimate (`airtime_errs: 1`, flag 4096). The 60-second limit (flag 8192) remains unobserved.
 
 ## OTA update over Bluetooth (UNTESTED)
 
@@ -238,7 +268,8 @@ README.md, docs/firmware-patch.md and docs/batteries.md first.
      (PR #4049). The board's loop() must call the parent's loop(), or the watchdog restarts the board every
      30 seconds.
    - The admin list survives a power cut during a save.
-   - The clock is set at every periodic GPS fix.
+   - Periodic GPS sync requires fresh, advancing, valid UTC. A failed read must never
+     refresh a cached fix or set the clock back. Keep the GPS regression tests.
    - No received packet is repeated hours late: an airtime estimate of 0 or above 10 minutes is replaced by
      the last good one (error flag 4096, counted as airtime_errs in stats-radio), and a received packet waits
      at most 60 seconds before it is repeated (flag 8192). See MeshCore issue 3562 and RadioLib issue 1961.

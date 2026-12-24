@@ -12,6 +12,7 @@
     tools/rak.py clock-set             set the repeater clock from this Mac (only moves forward)
     tools/rak.py monitor               log serial output to logs/ with host timestamps
     tools/rak.py watch                 poll read-only stats every minute, log to logs/, flag held packets
+    tools/rak.py watch --gps           also log GPS syncs and compare the RTC with this Mac
 
 Nothing here reboots the board or makes it transmit, except commands you pass
 to `cli` yourself (reboot, advert, ...). The board sends a 1 W advert on every
@@ -370,8 +371,26 @@ def cmd_monitor(args) -> None:
             ser.close()
 
 
+def read_gps_clock(rep: Repeater) -> dict[str, int]:
+    """Read patch 0005 counters without requesting coordinates or triggering an acquisition."""
+    before = int(time.time())
+    reply = " ".join(rep.cmd("gps diag"))
+    fields = {k: int(v) for k, v in re.findall(r"(\w+):(\d+)", reply)}
+    if not {"pvt", "sync", "utc", "rtc"}.issubset(fields):
+        return {}
+    fields["skew_secs"] = fields["rtc"] - before
+    return fields
+
+
 def cmd_watch(args) -> None:
     """Poll read-only stats until stopped; log one JSON line per poll and flag signs of a held packet."""
+    try:
+        watch_stats(args)
+    except KeyboardInterrupt:
+        print()
+
+
+def watch_stats(args) -> None:
     LOGS.mkdir(exist_ok=True)
     out = LOGS / f"watch-{dt.datetime.now():%Y-%m-%d-%H%M%S}.jsonl"
     print(f"logging to {out}, every {args.every:.0f} s - Ctrl-C to stop", flush=True)
@@ -390,6 +409,8 @@ def cmd_watch(args) -> None:
                         rec[key] = json.loads(reply[0])
                     except (IndexError, ValueError):
                         rec[key] = {"raw": reply}
+                if args.gps:
+                    rec["gps"] = read_gps_clock(rep)
             finally:
                 rep.close()
         except (SystemExit, serial.SerialException, OSError) as e:
@@ -420,12 +441,20 @@ def cmd_watch(args) -> None:
         if "error" in rec and not prev.get("offline"):
             alerts.append(f"board not reachable: {rec['error']}")
         prev["offline"] = "error" in rec
+        gps = rec.get("gps", {})
+        if gps and abs(gps["skew_secs"]) > 5:
+            alerts.append(f"RTC differs from this Mac by {gps['skew_secs']:+d} s")
+        elif args.gps and not gps and not prev["offline"]:
+            alerts.append("GPS clock counters unavailable (requires RAK12500 and patch 0005)")
         rec["alerts"] = alerts
         with out.open("a") as f:
             f.write(json.dumps(rec) + "\n")
         line = (f"{now:%H:%M:%S} up {core.get('uptime_secs', '?')} s  errors {core.get('errors', '?')}  "
                 f"queue {core.get('queue_len', '?')}  airtime_errs {radio.get('airtime_errs', '?')}  "
                 f"batt {core.get('battery_mv', '?')} mV")
+        if gps:
+            line += (f"  GPS reports {gps['pvt']}  syncs {gps['sync']}  "
+                     f"last fix {gps['utc']}  RTC skew {gps['skew_secs']:+d} s")
         print(line + "".join(f"\n  ALERT {x}" for x in alerts), flush=True)
         time.sleep(args.every)
 
@@ -447,6 +476,7 @@ def main() -> None:
     sub.add_parser("clock-set").set_defaults(fn=cmd_clock_set)
     sub.add_parser("monitor").set_defaults(fn=cmd_monitor)
     w = sub.add_parser("watch")
+    w.add_argument("--gps", action="store_true", help="log GPS syncs and RTC skew in seconds (patch 0005)")
     w.add_argument("--every", type=float, default=60, help="seconds between polls")
     w.add_argument("--held", type=float, default=120, help="alert when the outbound queue stays non-empty this long (s)")
     w.set_defaults(fn=cmd_watch)
