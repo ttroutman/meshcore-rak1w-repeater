@@ -12,9 +12,13 @@ The cost: about the last 6% of each charge.
 [one Li-ion or LiPo cell](docs/batteries.md). Not for other boards, LiFePO4, LTO or sodium-ion. If yours is fine once
 it's charged, it needs a bigger battery or panel, not this.
 
+## Power saving
+
+The processor sleeps between packets while the radio keeps listening. [Full setup and results](docs/power-saving.md).
+
 ## Does it work?
 
-Tested on this board ([details](docs/firmware-patch.md#does-it-work)):
+[Details](docs/firmware-patch.md#does-it-work):
 
 | Part | Result |
 |---|---|
@@ -23,7 +27,9 @@ Tested on this board ([details](docs/firmware-patch.md#does-it-work)):
 | Shutoff while running | Reacted correctly to a faked 3.0 V reading, final power-off skipped |
 | Watchdog | Worked: frozen on purpose in two ways, restarted both times |
 | Admin save | Admins survived saves, a reboot and a low-battery shutdown |
-| A real low-voltage freeze, a power cut during an admin save | Untested |
+| [GPS clock](docs/firmware-patch.md#5-gps-clock) | Worked: within a second after 38 hours, despite missed fixes |
+| Power saving | Ran 30 hours on USB without a restart. GPS found fewer fixes, cause unknown |
+| A real low-voltage freeze, a power cut during an admin save, how much power saving saves | Untested |
 
 ## Build and flash
 
@@ -49,6 +55,7 @@ tools/rak.py clock-set                       # flashing resets the clock
 ```
 
 **Check it:** `tools/rak.py cli get pwrmgt.support` says `supported`, and `tools/rak.py cli get acl` lists your admins.
+`sync` in `tools/rak.py cli gps diag` counts GPS clock updates.
 
 **Back to stock** (untested): with the antenna attached, open [MeshCore's flasher](https://flasher.meshcore.io/), pick
 RAK WisMesh 1W Booster, then Repeater. Stock reads the same settings files. Don't use Erase, it wipes the node's
@@ -65,6 +72,7 @@ More: [Bluetooth update](docs/firmware-patch.md#ota-update-over-bluetooth-untest
 Built on MeshCore by Scott Powell and contributors
 ([MIT license](https://github.com/meshcore-dev/MeshCore/blob/main/license.txt)), with code or ideas from
 [entr0p1](https://github.com/entr0p1), [samschlegel](https://github.com/samschlegel),
-[weebl2000](https://github.com/weebl2000), [liamcottle](https://github.com/liamcottle),
-[winnieXY](https://github.com/winnieXY), [benallfree](https://github.com/benallfree),
-[marcelverdult](https://github.com/marcelverdult) and [fdlamotte](https://github.com/fdlamotte).
+[weebl2000](https://github.com/weebl2000), [oltaco](https://github.com/oltaco),
+[liamcottle](https://github.com/liamcottle), [winnieXY](https://github.com/winnieXY),
+[benallfree](https://github.com/benallfree), [marcelverdult](https://github.com/marcelverdult) and
+[fdlamotte](https://github.com/fdlamotte).
