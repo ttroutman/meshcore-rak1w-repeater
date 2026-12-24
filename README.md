@@ -14,7 +14,8 @@ it's charged, it needs a bigger battery or panel, not this.
 
 ## Power saving
 
-The processor sleeps between packets while the radio keeps listening. [Full setup and results](docs/power-saving.md).
+The processor sleeps between packets and the GPS receiver sleeps between daily fixes, while the radio keeps
+listening. [Full setup and results](docs/power-saving.md).
 
 ## Does it work?
 
@@ -28,8 +29,9 @@ The processor sleeps between packets while the radio keeps listening. [Full setu
 | Watchdog | Worked: frozen on purpose in two ways, restarted both times |
 | Admin save | Admins survived saves, a reboot and a low-battery shutdown |
 | [GPS clock](docs/firmware-patch.md#5-gps-clock) | Worked: within a second after 38 hours, despite missed fixes |
-| Power saving | Ran 30 hours on USB without a restart. GPS found fewer fixes, cause unknown |
-| A real low-voltage freeze, a power cut during an admin save, how much power saving saves | Untested |
+| Processor sleep | Ran 30 hours on USB without a restart, no slowdown measured |
+| GPS sleep | Worked: slept, woke, set the clock. Indoors, half the searches found no fix |
+| A real low-voltage freeze, a power cut during an admin save, how much power saving saves, a day of GPS sleep | Untested |
 
 ## Build and flash
 
@@ -74,5 +76,5 @@ Built on MeshCore by Scott Powell and contributors
 [entr0p1](https://github.com/entr0p1), [samschlegel](https://github.com/samschlegel),
 [weebl2000](https://github.com/weebl2000), [oltaco](https://github.com/oltaco),
 [liamcottle](https://github.com/liamcottle), [winnieXY](https://github.com/winnieXY),
-[benallfree](https://github.com/benallfree), [marcelverdult](https://github.com/marcelverdult) and
-[fdlamotte](https://github.com/fdlamotte).
+[benallfree](https://github.com/benallfree), [marcelverdult](https://github.com/marcelverdult),
+[fdlamotte](https://github.com/fdlamotte) and [Meshtastic](https://github.com/meshtastic/firmware) (GPS sleep).

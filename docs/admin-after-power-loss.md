@@ -69,5 +69,6 @@ The radio settings aren't built into the firmware.
 | Hardware | RAK3401 core, RAK13302 1 W LoRa, RAK19007 base, RAK12500 GPS |
 | Bootloader | 0.9.2-OTAFIX2.3-BP1.4 |
 | Radio | 910.525 MHz, 62.5 kHz, SF7, CR5, tx 22 (1 W out) |
-| Busy-mesh tuning | `txdelay` 1.5, `direct.txdelay` 1, `rxdelay` 3, `agc.reset.interval` 4, `multi.acks` 1, from [Austin Mesh's table](https://www.austinmesh.org/join/meshcore-setup/) for 10 to 14 neighbors (this board hears 8, on a busy channel) |
+| Busy-mesh tuning | `txdelay` 1.1, `direct.txdelay` 1, `rxdelay` 3, `agc.reset.interval` 4, `multi.acks` 1, `flood.max` 60, read from the board on 2026-12-24. Based on [Austin Mesh's table](https://www.austinmesh.org/join/meshcore-setup/) for 10 to 14 neighbors, which gives `txdelay` 1.5 (this board hears 5 to 8, on a busy channel) |
+| Power saving | `powersaving on`, `gps period 1d`, `gps firstfix 15m`, set on 2026-12-24. [What they do](power-saving.md) |
 | Public key | `A57EA7EF…9E89E1` |

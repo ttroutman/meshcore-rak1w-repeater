@@ -1,6 +1,6 @@
 # The firmware patches
 
-Five patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) v1.19.0:
+Six patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) v1.19.0:
 
 | File in `firmware/patches/` | What it does |
 |---|---|
@@ -9,6 +9,7 @@ Five patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) 
 | `0003-low-battery-shutoff.patch` | [Shutoff while running](#2-shutoff-while-running) |
 | `0004-late-resend-limits.patch` | [Limits on late re-sends](#6-limits-on-late-re-sends) |
 | `0005-fresh-gps-time.patch` | [Reject cached GPS time](#5-gps-clock) |
+| `0006-gps-sleep.patch` | [GPS sleep](#7-gps-sleep) |
 
 ## 1. Battery check at startup
 
@@ -146,13 +147,14 @@ tools/rak.py clock-set             # move the clock forward from the Mac if nece
 
 Adverts carry the last GPS position with `gps advert share` (0,0 until the first fix after a start), or the
 stored `lat`/`lon` with `gps advert prefs`. `gps setloc` copies the current GPS position into the stored one.
-The I²C RAK12500 searches until its first fix. Later periodic searches time out after five minutes.
-It does not support one-shot acquisition. A cold boot can send an advert with the default date
-before GPS acquires a fix. Use a clear sky view for the receiver.
+The first search after a start ends at the first fix or after `gps firstfix`, and later ones after five
+minutes. [Between searches the receiver sleeps](#7-gps-sleep). It does not support one-shot acquisition.
+A cold boot can send an advert with the default date before GPS acquires a fix. Use a clear sky view for
+the receiver.
 
 To check two cycles, record `gps diag` after the first fix and again after each configured period plus
 acquisition time. Each successful periodic sync increments `sync` and advances `utc` (last accepted fix).
-Compare `rtc` with `date +%s` on the Mac. While waiting between fixes, `en:0 fix:0` is normal.
+Compare `rtc` with `date +%s` on the Mac. While waiting between fixes, `en:0 fix:0 asleep:2` is normal.
 An increasing `pvt` count means the receiver is replying, even without a fix. `timeout` counts failed
 polls and `rejected` counts advancing samples rejected by the clock or last-fix check.
 
@@ -226,6 +228,42 @@ Flashed to the board over USB on 2026-12-20. It started normally, kept its setti
 and `stats-radio` initially showed `airtime_errs: 0`. On 2026-12-22 the board reported one replaced
 airtime estimate (`airtime_errs: 1`, flag 4096). The 60-second limit (flag 8192) remains unobserved.
 
+## 7. GPS sleep
+
+**Source:** written for this repo. The method is the one
+[Meshtastic](https://github.com/meshtastic/firmware/blob/master/src/gps/GPS.cpp) uses for u-blox receivers: the
+`UBX-RXM-PMREQ` command from u-blox's
+[protocol description](https://cdn.sparkfun.com/assets/0/9/4/3/5/u-blox8-M8_ReceiverDescrProtSpec__UBX-13003221__Public.pdf),
+sent with `powerOffWithInterrupt()` of the
+[SparkFun u-blox library](https://github.com/sparkfun/SparkFun_u-blox_GNSS_Arduino_Library), and a byte on the
+receiver's serial input to wake it.
+
+Stock firmware leaves the RAK12500's receiver on all the time, at about 40 mA by its
+[data sheet](https://content.u-blox.com/sites/default/files/ZOE-M8_DataSheet_UBX-16008094.pdf). Its power rail
+also feeds the 5 V supply of the 1 W amplifier, so it can't be switched off.
+[Patch 0006](../firmware/patches/0006-gps-sleep.patch) puts the receiver to sleep instead, in the RAK3401 build only:
+
+| Step | What the patch does |
+|---|---|
+| Sleep | Two seconds after a search ends, or after `gps off`, it sends the command with no time limit and the serial input as the only way to wake. The receiver keeps its clock and satellite data, at 20 µA by the data sheet |
+| Check | A sleeping receiver doesn't answer at its I²C address. The patch looks 5 and 10 seconds after the command, then every 10 minutes. If the receiver answers, the command is sent again, three times in all, and after that `gps diag` reports it awake |
+| Wake | One byte on the serial line of slot A, which nothing else uses. It's repeated every 5 seconds until the receiver answers. The search then asks for fixes over I²C as before |
+| First search | Stock searches without a limit after a start. The patch applies `gps firstfix` (1 hour if never set) to this receiver too. Without a fix the receiver sleeps, and the search is repeated after an hour, or after `gps period` if that is shorter |
+| Startup | The wake byte is sent before the firmware looks for the receiver, so a restart finds a sleeping one |
+
+An unanswered request for a fix can't serve as the check. The receiver stops sending on I²C 1.5 seconds after the
+last read, so the first request after any pause goes unanswered, asleep or not.
+
+A wake restarts the receiver: it printed its startup lines on the board. By u-blox's description that drops the
+settings the firmware made at startup without saving them, which are Galileo and the other extra satellite systems.
+Until the board restarts it then uses GPS and GLONASS, as on boards where stock cuts its power between searches.
+
+`gps diag` adds `asleep` (0 awake, 1 command sent, 2 stopped answering), `slept` (times it went to sleep),
+`sleepfail` (times it still answered after the command) and `rewake` (wake bytes repeated).
+
+[Settings, limits and what was tested on the board](power-saving.md#gps). `firmware/tests/run.sh` runs the real
+driver against a simulated receiver. The build with patches 0001–0006 used 443,668 bytes of flash on 2026-12-24.
+
 ## OTA update over Bluetooth (UNTESTED)
 
 The steps are from [MeshCore's guide](https://blog.meshcore.io/2026/04/02/nrf-ota-update). This board has the
@@ -270,6 +308,8 @@ README.md, docs/firmware-patch.md and docs/batteries.md first.
    - The admin list survives a power cut during a save.
    - Periodic GPS sync requires fresh, advancing, valid UTC. A failed read must never
      refresh a cached fix or set the clock back. Keep the GPS regression tests.
+   - The GPS receiver sleeps between searches (UBX-RXM-PMREQ, woken by a byte on its serial input), a restart
+     finds a sleeping receiver, and the first search after a start has a time limit.
    - No received packet is repeated hours late: an airtime estimate of 0 or above 10 minutes is replaced by
      the last good one (error flag 4096, counted as airtime_errs in stats-radio), and a received packet waits
      at most 60 seconds before it is repeated (flag 8192). See MeshCore issue 3562 and RadioLib issue 1961.
