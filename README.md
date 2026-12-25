@@ -75,7 +75,7 @@ More: [Bluetooth update](docs/firmware-patch.md#ota-update-over-bluetooth-untest
 
 ## Credits
 
-Built on MeshCore by Scott Powell and contributors
+[MIT license](LICENSE). Built on MeshCore by Scott Powell and contributors
 ([MIT license](https://github.com/meshcore-dev/MeshCore/blob/main/license.txt)), with code or ideas from
 [entr0p1](https://github.com/entr0p1), [samschlegel](https://github.com/samschlegel),
 [weebl2000](https://github.com/weebl2000), [oltaco](https://github.com/oltaco),
