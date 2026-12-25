@@ -30,7 +30,8 @@ listening. [Full setup and results](docs/power-saving.md).
 | Admin save | Admins survived saves, a reboot and a low-battery shutdown |
 | [GPS clock](docs/firmware-patch.md#5-gps-clock) | Worked: within a second after 38 hours, despite missed fixes |
 | Processor sleep | Ran 30 hours on USB without a restart, no slowdown measured |
-| GPS sleep | Worked: slept, woke, set the clock. Indoors, half the searches found no fix |
+| GPS sleep | Worked: slept, woke, set the clock. First fix 60 seconds after a start under open sky |
+| [Left-alone fixes](docs/firmware-patch.md#8-fixes-for-a-node-left-alone-untested) | Flashed, starts. Untested |
 | A real low-voltage freeze, a power cut during an admin save, how much power saving saves, a day of GPS sleep | Untested |
 
 ## Build and flash
@@ -56,6 +57,9 @@ adafruit-nrfutil dfu serial -b 115200 --singlebank -p <port> \
 tools/rak.py clock-set                       # flashing resets the clock
 ```
 
+**Default admin password:** put yours in `firmware/admin-password.txt` before building
+([why](docs/firmware-patch.md#8-fixes-for-a-node-left-alone-untested)).
+
 **Check it:** `tools/rak.py cli get pwrmgt.support` says `supported`, and `tools/rak.py cli get acl` lists your admins.
 `sync` in `tools/rak.py cli gps diag` counts GPS clock updates.
 
@@ -77,4 +81,5 @@ Built on MeshCore by Scott Powell and contributors
 [weebl2000](https://github.com/weebl2000), [oltaco](https://github.com/oltaco),
 [liamcottle](https://github.com/liamcottle), [winnieXY](https://github.com/winnieXY),
 [benallfree](https://github.com/benallfree), [marcelverdult](https://github.com/marcelverdult),
-[fdlamotte](https://github.com/fdlamotte) and [Meshtastic](https://github.com/meshtastic/firmware) (GPS sleep).
+[fdlamotte](https://github.com/fdlamotte), [akkerkid](https://github.com/akkerkid),
+[MarkRose](https://github.com/MarkRose) and [Meshtastic](https://github.com/meshtastic/firmware) (GPS sleep).

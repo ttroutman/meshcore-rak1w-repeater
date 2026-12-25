@@ -1,0 +1,334 @@
+RAK3401: fixes for a node that is left alone.
+
+1. Clock: on the Adafruit nRF52 core millis() wraps after 48.5 days, not at 2^32,
+   so the clock and the uptime jumped 27 h 58 min ahead (and patch 0005 then
+   refused every GPS fix). Counts ticks instead. From MeshCore pull request 3595.
+2. poweroff / shutdown: use the board's own shutdown, which switches the amplifier
+   and the 3V3_S rail off. The stock one left both on with the processor off.
+3. Defaults if the settings file is lost: the US narrow preset (910.525 MHz,
+   62.5 kHz, SF7, CR5) instead of 869.618 MHz SF8, adverts every 240 minutes and
+   24 hours, listen before sending. The build fails if the default is outside
+   902-928 MHz. The admin password default can come from local_defaults.h, which
+   firmware/build.sh writes from a file that is not in git.
+4. Settings are saved to a temporary file and renamed, like the admin list.
+   Method from MeshCore pull request 3763.
+5. setperm with an empty key no longer deletes the first admin. From MeshCore
+   pull request 3975.
+
+diff --git a/examples/simple_repeater/MyMesh.cpp b/examples/simple_repeater/MyMesh.cpp
+index 11a7c70..4f6704f 100644
+--- a/examples/simple_repeater/MyMesh.cpp
++++ b/examples/simple_repeater/MyMesh.cpp
+@@ -31,6 +31,13 @@
+   #define ADVERT_LON 0.0
+ #endif
+ 
++#if __has_include("local_defaults.h")
++  #include "local_defaults.h"   // written by firmware/build.sh from a file that is not in git
++#endif
++#ifdef RAK_3401
++  // If the settings file is ever lost the node restarts on these. The stock 869.618 MHz is not a US band.
++  static_assert(LORA_FREQ > 902.0 && LORA_FREQ < 928.0 && LORA_SF == 7, "RAK3401 build must default to the US preset");
++#endif
+ #ifndef ADMIN_PASSWORD
+   #define ADMIN_PASSWORD "password"
+ #endif
+@@ -303,7 +310,7 @@ int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t
+     stats.n_packets_recv = radio_driver.getPacketsRecv();
+     stats.n_packets_sent = radio_driver.getPacketsSent();
+     stats.total_air_time_secs = getTotalAirTime() / 1000;
+-    stats.total_up_time_secs = uptime_millis / 1000;
++    stats.total_up_time_secs = uptime.getMillis() / 1000;
+     stats.n_sent_flood = getNumSentFlood();
+     stats.n_sent_direct = getNumSentDirect();
+     stats.n_recv_flood = getNumRecvFlood();
+@@ -1015,8 +1022,6 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
+       , bridge(&_prefs, _mgr, &rtc)
+ #endif
+ {
+-  last_millis = 0;
+-  uptime_millis = 0;
+   next_local_advert = next_flood_advert = 0;
+   dirty_contacts_expiry = 0;
+   last_read_time = 0;
+@@ -1051,6 +1056,11 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
+   _prefs.interference_threshold = 0; // disabled
+   _prefs.cad_enabled = 0;            // hardware CAD before TX (off by default; 'set cad on')
+   _prefs.loop_detect = LOOP_DETECT_MINIMAL;
++#ifdef RAK_3401
++  _prefs.advert_interval = 120;       // 240 minutes
++  _prefs.flood_advert_interval = 24;  // hours
++  _prefs.cad_enabled = 1;             // listen before a 1 W transmission
++#endif
+ 
+   // bridge defaults
+   _prefs.bridge_enabled = 1;    // enabled
+@@ -1511,9 +1521,7 @@ void MyMesh::loop() {
+   }
+ 
+   // update uptime
+-  uint32_t now = millis();
+-  uptime_millis += now - last_millis;
+-  last_millis = now;
++  uptime.update();
+ }
+ 
+ // To check if there is pending work
+diff --git a/examples/simple_repeater/MyMesh.h b/examples/simple_repeater/MyMesh.h
+index 77955c4..8094909 100644
+--- a/examples/simple_repeater/MyMesh.h
++++ b/examples/simple_repeater/MyMesh.h
+@@ -79,8 +79,7 @@ struct NeighbourInfo {
+ 
+ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
+   FILESYSTEM* _fs;
+-  uint32_t last_millis;
+-  uint64_t uptime_millis;
++  MonotonicMillis uptime;
+   unsigned long next_local_advert, next_flood_advert;
+   bool _logging;
+   NodePrefs _prefs;
+diff --git a/examples/simple_room_server/MyMesh.cpp b/examples/simple_room_server/MyMesh.cpp
+index fbfbf52..97591b8 100644
+--- a/examples/simple_room_server/MyMesh.cpp
++++ b/examples/simple_room_server/MyMesh.cpp
+@@ -165,7 +165,7 @@ int MyMesh::handleRequest(ClientInfo *sender, uint32_t sender_timestamp, uint8_t
+     stats.n_packets_recv = radio_driver.getPacketsRecv();
+     stats.n_packets_sent = radio_driver.getPacketsSent();
+     stats.total_air_time_secs = getTotalAirTime() / 1000;
+-    stats.total_up_time_secs = uptime_millis / 1000;
++    stats.total_up_time_secs = uptime.getMillis() / 1000;
+     stats.n_sent_flood = getNumSentFlood();
+     stats.n_sent_direct = getNumSentDirect();
+     stats.n_recv_flood = getNumRecvFlood();
+@@ -645,8 +645,6 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
+       _cli(board, rtc, sensors, region_map, acl, &_prefs, this),
+       telemetry(MAX_PACKET_PAYLOAD - 4)
+ {
+-  last_millis = 0;
+-  uptime_millis = 0;
+   next_local_advert = next_flood_advert = 0;
+   dirty_contacts_expiry = 0;
+   _logging = false;
+@@ -1086,7 +1084,5 @@ void MyMesh::loop() {
+   // TODO: periodically check for OLD/inactive entries in known_clients[], and evict
+ 
+   // update uptime
+-  uint32_t now = millis();
+-  uptime_millis += now - last_millis;
+-  last_millis = now;
++  uptime.update();
+ }
+diff --git a/examples/simple_room_server/MyMesh.h b/examples/simple_room_server/MyMesh.h
+index 9fe4085..50fddfa 100644
+--- a/examples/simple_room_server/MyMesh.h
++++ b/examples/simple_room_server/MyMesh.h
+@@ -90,8 +90,7 @@ struct PostInfo {
+ 
+ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
+   FILESYSTEM* _fs;
+-  uint32_t last_millis;
+-  uint64_t uptime_millis;
++  MonotonicMillis uptime;
+   unsigned long next_local_advert, next_flood_advert;
+   bool _logging;
+   bool region_load_active;
+diff --git a/src/helpers/ArduinoHelpers.h b/src/helpers/ArduinoHelpers.h
+index 97596da..c2f6caf 100644
+--- a/src/helpers/ArduinoHelpers.h
++++ b/src/helpers/ArduinoHelpers.h
+@@ -3,20 +3,63 @@
+ #include <Mesh.h>
+ #include <Arduino.h>
+ 
++/**
++ * Monotonic elapsed-time accumulator that is wrap-safe on every platform.
++ *
++ * On the Adafruit nRF52 core, millis() is tick2ms(xTaskGetTickCount()): a 32-bit
++ * FreeRTOS tick counter at configTICK_RATE_HZ (1024 Hz) scaled by 1000/1024. So
++ * millis() wraps at 2^32 * 1000 / 1024 = 4,194,304,000 ms (48.544 days), NOT at
++ * 2^32 ms. A uint32 subtraction across that wrap yields a phantom
++ * 2^32 - 4,194,304,000 = 100,663,296 ms (27 h 57 m 43 s) of elapsed time.
++ * Measuring in raw ticks, which really do wrap at 2^32, is exact.
++ */
++class MonotonicMillis {
++  uint64_t _total;   // ticks on nRF52, milliseconds elsewhere
++#if defined(NRF52_PLATFORM)
++  uint32_t _prev;
++#else
++  unsigned long _prev;
++#endif
++public:
++  MonotonicMillis() { reset(); }
++
++  void reset() {
++    _total = 0;
++#if defined(NRF52_PLATFORM)
++    _prev = xTaskGetTickCount();
++#else
++    _prev = millis();
++#endif
++  }
++
++  void update() {
++#if defined(NRF52_PLATFORM)
++    uint32_t now = xTaskGetTickCount();
++#else
++    uint32_t now = millis();
++#endif
++    _total += (uint32_t)(now - _prev);   // both counters wrap at exactly 2^32
++    _prev = now;
++  }
++
++  uint64_t getMillis() const {
++#if defined(NRF52_PLATFORM)
++    return (_total * 1000) / configTICK_RATE_HZ;
++#else
++    return _total;
++#endif
++  }
++};
++
+ class VolatileRTCClock : public mesh::RTCClock {
+   uint32_t base_time;
+-  uint64_t accumulator;
+-  unsigned long prev_millis;
++  MonotonicMillis elapsed;
+ public:
+-  VolatileRTCClock() { base_time = 1715770351; accumulator = 0; prev_millis = millis(); }   // 15 May 2024, 8:50pm
+-  uint32_t getCurrentTime() override { return base_time + accumulator/1000; }
+-  void setCurrentTime(uint32_t time) override { base_time = time; accumulator = 0; prev_millis = millis(); }
+-
+-  void tick() override {
+-    unsigned long now = millis();
+-    accumulator += (now - prev_millis);
+-    prev_millis = now;
+-  }
++  VolatileRTCClock() { base_time = 1715770351; }   // 15 May 2024, 8:50pm
++  uint32_t getCurrentTime() override { return base_time + elapsed.getMillis() / 1000; }
++  void setCurrentTime(uint32_t time) override { base_time = time; elapsed.reset(); }
++
++  void tick() override { elapsed.update(); }
+ };
+ 
+ class ArduinoMillis : public mesh::MillisecondClock {
+diff --git a/src/helpers/ClientACL.cpp b/src/helpers/ClientACL.cpp
+index dbcfa7d..3e4f030 100644
+--- a/src/helpers/ClientACL.cpp
++++ b/src/helpers/ClientACL.cpp
+@@ -155,6 +155,7 @@ ClientInfo* ClientACL::putClient(const mesh::Identity& id, uint8_t init_perms, b
+ bool ClientACL::applyPermissions(const mesh::LocalIdentity& self_id, const uint8_t* pubkey, int key_len, uint8_t perms) {
+   ClientInfo* c;
+   if ((perms & PERM_ACL_ROLE_MASK) == PERM_ACL_GUEST) {  // guest role is not persisted in contacts
++    if (key_len < 1) return false;   // an empty prefix would match (and delete) the first entry
+     c = getClient(pubkey, key_len);
+     if (c == NULL) return false;   // partial pubkey not found
+ 
+diff --git a/src/helpers/CommonCLI.cpp b/src/helpers/CommonCLI.cpp
+index 436dc5c..270fa74 100644
+--- a/src/helpers/CommonCLI.cpp
++++ b/src/helpers/CommonCLI.cpp
+@@ -27,12 +27,19 @@ static bool isValidName(const char *n) {
+   return true;
+ }
+ 
++#define PREFS_TMP_FILE "/prefs.tmp"
++
+ void CommonCLI::loadPrefs(FILESYSTEM* fs) {
+-  if (fs->exists("/prefs.json")) {
++  const char* prefs_file = "/prefs.json";
++#if defined(NRF52_PLATFORM)
++  // power-loss safe save: a complete temp file may exist without the main file
++  if (!fs->exists(prefs_file) && fs->exists(PREFS_TMP_FILE)) prefs_file = PREFS_TMP_FILE;
++#endif
++  if (fs->exists(prefs_file)) {
+ #if defined(RP2040_PLATFORM)
+-    File file = fs->open("/prefs.json", "r");
++    File file = fs->open(prefs_file, "r");
+ #else
+-    File file = fs->open("/prefs.json");
++    File file = fs->open(prefs_file);
+ #endif
+     if (file) {
+       _prefs->loadSerial(file);   // new Serial prefs
+@@ -141,7 +148,23 @@ void CommonCLI::loadPrefsInt(FILESYSTEM* fs, const char* filename) {  // Legacy
+ }
+ 
+ bool CommonCLI::savePrefs(FILESYSTEM* fs) {
+-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
++#if defined(NRF52_PLATFORM)
++  // Write to a temp file, then rename over the real one. Delete-then-write lost every
++  // setting if power failed mid-save, and the node came back on the build defaults.
++  fs->remove(PREFS_TMP_FILE);
++  File file = fs->open(PREFS_TMP_FILE, FILE_O_WRITE);
++  if (file) {
++    bool success = _prefs->saveSerial(file);
++    file.close();
++    if (success) {
++      success = fs->rename(PREFS_TMP_FILE, "/prefs.json");   // littlefs replaces the destination atomically
++    } else {
++      fs->remove(PREFS_TMP_FILE);   // keep the previous good file
++    }
++    return success;
++  }
++  return false;
++#elif defined(STM32_PLATFORM)
+   fs->remove("/prefs.json");
+   File file = fs->open("/prefs.json", FILE_O_WRITE);
+ #elif defined(RP2040_PLATFORM)
+diff --git a/variants/rak3401/RAK3401Board.cpp b/variants/rak3401/RAK3401Board.cpp
+index 8d39b54..21be38e 100644
+--- a/variants/rak3401/RAK3401Board.cpp
++++ b/variants/rak3401/RAK3401Board.cpp
+@@ -28,6 +28,12 @@ void RAK3401Board::initiateShutdown(uint8_t reason) {
+   enterSystemOff(reason);
+ }
+ 
++// 'poweroff' and 'shutdown': the stock power-off leaves the amplifier and the 3V3_S rail on
++void RAK3401Board::powerOff() {
++  shutdownPeripherals();
++  initiateShutdown(SHUTDOWN_REASON_USER);
++}
++
+ // Switch off before the battery gets low enough to freeze the chip
+ void RAK3401Board::checkRuntimeVoltage() {
+   if (millis() - last_voltage_check < 30000) return;
+diff --git a/variants/rak3401/RAK3401Board.h b/variants/rak3401/RAK3401Board.h
+index 53d6379..bc0a33c 100644
+--- a/variants/rak3401/RAK3401Board.h
++++ b/variants/rak3401/RAK3401Board.h
+@@ -24,6 +24,9 @@ public:
+   RAK3401Board() : NRF52Board("RAK3401_OTA") {}
+   void begin();
+   void loop() override;
++#ifdef NRF52_POWER_MANAGEMENT
++  void powerOff() override;
++#endif
+ 
+   #define BATTERY_SAMPLES 8
+ 
+diff --git a/variants/rak3401/platformio.ini b/variants/rak3401/platformio.ini
+index bbe7964..3f33cf6 100644
+--- a/variants/rak3401/platformio.ini
++++ b/variants/rak3401/platformio.ini
+@@ -28,6 +28,9 @@ lib_deps =
+ 
+ [env:RAK_3401_repeater]
+ extends = rak3401
++build_unflags =
++  -D LORA_FREQ=869.618
++  -D LORA_SF=8
+ build_flags =
+   ${rak3401.build_flags}
+   -I src/helpers/ui/server
+@@ -35,7 +38,9 @@ build_flags =
+   -D ADVERT_NAME='"RAK3401 1W Repeater"'
+   -D ADVERT_LAT=0.0
+   -D ADVERT_LON=0.0
+-  -D ADMIN_PASSWORD='"password"'
++  -D LORA_FREQ=910.525   ; US narrow preset, used if the settings file is lost
++  -D LORA_SF=7
++  -D LORA_CR=5
+   -D MAX_NEIGHBOURS=50
+   ;-D MESH_PACKET_LOGGING=1
+   ;-D MESH_DEBUG=1

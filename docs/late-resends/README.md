@@ -31,7 +31,7 @@ Tools: see the [main README](../../README.md#build-and-flash). Then:
 
 ```sh
 tools/rak.py snapshot                        # settings and private key go to backups/, never share it
-firmware/build.sh                            # applies all four patches
+firmware/build.sh                            # applies every patch in firmware/patches/
 firmware/tests/run.sh                        # optional: the bench tests above
 tools/rak.py ports                           # shows <port>
 stty -f <port> 1200; sleep 2                 # flashing mode. Antenna on first: the board sends 1 W at every start

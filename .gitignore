@@ -8,3 +8,5 @@ __pycache__/
 .DS_Store
 firmware/MeshCore/
 firmware/out/
+# Default admin password for builds - never commit
+firmware/admin-password.txt

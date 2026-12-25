@@ -1,6 +1,6 @@
 # The firmware patches
 
-Six patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) v1.19.0:
+Seven patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) v1.19.0:
 
 | File in `firmware/patches/` | What it does |
 |---|---|
@@ -10,6 +10,7 @@ Six patch files on top of [MeshCore](https://github.com/meshcore-dev/MeshCore) v
 | `0004-late-resend-limits.patch` | [Limits on late re-sends](#6-limits-on-late-re-sends) |
 | `0005-fresh-gps-time.patch` | [Reject cached GPS time](#5-gps-clock) |
 | `0006-gps-sleep.patch` | [GPS sleep](#7-gps-sleep) |
+| `0007-unattended-fixes.patch` | [Fixes for a node left alone](#8-fixes-for-a-node-left-alone-untested) |
 
 ## 1. Battery check at startup
 
@@ -222,7 +223,7 @@ Tested on a Mac on 2026-12-20. The test programs were built around the patched
 | Waits of 173, 254 and 279.6 minutes handed to the dispatcher | Sent after that long | Sent after 60 seconds, flag 8192 |
 | Waits of 60 seconds or less | On time | On time, no flag |
 | Replacement estimate against the real airtime, 140 radio settings | | Never shorter |
-| Firmware build for `RAK_3401_repeater` with all four patches | | Compiles: 442,564 bytes of flash, 208 more than the 2026-12-16 build |
+| Firmware build for `RAK_3401_repeater` with patches 0001–0004 | | Compiles: 442,564 bytes of flash, 208 more than the 2026-12-16 build |
 
 Flashed to the board over USB on 2026-12-20. It started normally, kept its settings and admins, repeats packets,
 and `stats-radio` initially showed `airtime_errs: 0`. On 2026-12-22 the board reported one replaced
@@ -263,6 +264,27 @@ Until the board restarts it then uses GPS and GLONASS, as on boards where stock 
 
 [Settings, limits and what was tested on the board](power-saving.md#gps). `firmware/tests/run.sh` runs the real
 driver against a simulated receiver. The build with patches 0001–0006 used 443,668 bytes of flash on 2026-12-24.
+
+## 8. Fixes for a node left alone (UNTESTED)
+
+[Patch 0007](../firmware/patches/0007-unattended-fixes.patch), flashed on 2026-12-24. The board started normally and
+kept its settings and admins. None of the fixes below has been tried on the board.
+
+| Problem | Fix | Source |
+|---|---|---|
+| After 48.5 days without a restart the clock and uptime jump 28 hours ahead. The [GPS clock](#5-gps-clock) then rejects every fix until a restart | The clock counts ticks instead of milliseconds | [akkerkid](https://github.com/akkerkid), MeshCore [#3595](https://github.com/meshcore-dev/MeshCore/pull/3595), not in a release yet |
+| `poweroff` and `shutdown` stop the chip but leave the amplifier and plug-in modules powered, with no low-battery check running | They use the low-battery shutdown, which switches both off. The board stays off until RESET or USB | This repo |
+| If the settings file is lost the node restarts on 869.618 MHz, SF8, at 1 W, with an advert every 2 minutes and MeshCore's published admin password | The defaults are 910.525 MHz, 62.5 kHz, SF7, CR5, adverts every 240 minutes and 24 hours, listen before sending. The build fails if the default frequency is outside 902 to 928 MHz or the default SF is not 7 | This repo |
+| Settings are saved by deleting the file and writing it again, so a power cut in between loses them | Written to a temporary file, then renamed, like the [admin list](#4-admin-list-save) | The method of [marcelverdult](https://github.com/marcelverdult), MeshCore [#3763](https://github.com/meshcore-dev/MeshCore/pull/3763), open |
+| `setperm` with an empty key deletes the first admin | Refused | [MarkRose](https://github.com/MarkRose), MeshCore [#3975](https://github.com/meshcore-dev/MeshCore/pull/3975), not in a release yet |
+
+**Default admin password:** put your own, at most 15 characters, on one line in `firmware/admin-password.txt` before building. Git ignores
+the file. Without it the build warns and keeps MeshCore's published default. A node only falls back to this password
+if its settings file is lost; set the running one with `tools/rak.py cli password <new>`.
+The built zip contains the password: don't share it.
+
+The defaults are for the US. Elsewhere, change `LORA_FREQ`, `LORA_SF` and the frequency check in the patch.
+The build with patches 0001–0007 used 443,972 bytes of flash.
 
 ## OTA update over Bluetooth (UNTESTED)
 

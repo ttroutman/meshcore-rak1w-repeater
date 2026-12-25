@@ -162,6 +162,8 @@ On the board on 2026-12-24, indoors next to the Mac, with the poor reception des
 | First search limit | `gps firstfix 1m` ended a search that had no fix. The receiver slept and searched again after the period |
 | `gps off`, `gps on` | Slept, woke |
 | Restart while asleep | The receiver was found at startup and went back to sleep |
+| Start under open sky | First fix 60 seconds after the start. Clock set, receiver asleep at the first try |
+| Start at the desk | No fix in 9 minutes. A fix about 30 seconds after the board was carried outside |
 | Repeating | Went on through all of it. No watchdog restart, `airtime_errs` 0 |
 | A day asleep and the daily search, the hourly retry after a start without a fix, the current saved, running on battery | Untested |
 
